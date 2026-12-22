@@ -1,0 +1,32 @@
+# Raspberry Pi 5 branch: one arm64 AppImage per pull request, to compare on the device.
+name: Raspberry Pi 5
+
+on:
+  push:
+    branches:
+      - rpi5
+    paths-ignore:
+      - '**/*.md'
+  pull_request:
+    branches:
+      - rpi5
+    paths-ignore:
+      - '**/*.md'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rpi5-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  appimage:
+    name: AppImage arm64
+    uses: ./.github/workflows/linux_build_qt.yml
+    with:
+      jobName: "Linux arm64"
+      artifactPrefixName: "armsx2-pi5"
+      compiler: clang
+      cmakeflags: ""
+      buildAppImage: true

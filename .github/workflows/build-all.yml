@@ -31,6 +31,9 @@ on:
       - 'LICENSE*'
       - '.gitignore'
   pull_request:
+    # rpi5 has its own workflow (rpi5.yml), for the one platform it targets.
+    branches-ignore:
+      - rpi5
     paths-ignore:
       - '**/*.md'
       - 'LICENSE*'
