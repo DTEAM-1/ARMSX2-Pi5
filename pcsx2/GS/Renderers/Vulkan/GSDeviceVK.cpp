@@ -4907,7 +4907,15 @@ void GSDeviceVK::ResolveFeatureTable()
 	// depth off on a tiler, so Mali skips it. Apple GPUs skip it for correctness: depth written from the
 	// shader does not bit-match the fixed-function depth a later pass tests against, and a GEQUAL retest
 	// of the same geometry drops pixels along shared edges.
-	m_features.no_ps2_z_quantization = IsDeviceMali() || IsDeviceAppleGPU();
+	// V3D is a tiler too, and gives up its early depth test when the shader writes depth.
+	m_features.no_ps2_z_quantization = IsDeviceMali() || IsDeviceAppleGPU() || IsDeviceBroadcom();
+
+	// Overrides the choice above without a rebuild: 1 keeps the quantization, 0 skips it.
+	if (const char* val = std::getenv("ARMSX2_PS2_Z_QUANTIZATION"))
+	{
+		if (const std::optional<bool> quantize = StringUtil::FromChars<bool>(val); quantize.has_value())
+			m_features.no_ps2_z_quantization = !*quantize;
+	}
 
 	const VkPhysicalDeviceLimits& limits = m_device_properties.limits;
 	// whether we can do point/line expand depends on the range of the device
