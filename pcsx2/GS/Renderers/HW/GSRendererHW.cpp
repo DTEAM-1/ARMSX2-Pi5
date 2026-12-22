@@ -14614,6 +14614,49 @@ static __fi GSVector4i KeepMaskedBits(const GSVector4i& old, const GSVector4i& m
 #endif
 }
 
+bool GSRendererHW::ArePagesCleared(u32 page, u32 count, u32 keep, u32 fill) const
+{
+	// Bits filled under the mask are ORed in, so the result depends on what was there.
+	if ((fill & keep) != 0 || page + count > GS_MAX_PAGES)
+		return false;
+
+	const u32 written = ~keep;
+	for (u32 i = page; i < page + count; i++)
+	{
+		const ClearedPage& p = m_cleared_pages[i];
+		if (p.stamp != m_mem.PageStamp(i) || (p.known & written) != written || ((p.value ^ fill) & written) != 0)
+			return false;
+	}
+	return true;
+}
+
+void GSRendererHW::NotePagesCleared(u32 page, u32 count, u32 keep, u32 fill)
+{
+	if (page + count > GS_MAX_PAGES)
+		return;
+
+	const u32 written = ((fill & keep) != 0) ? 0u : ~keep;
+	for (u32 i = page; i < page + count; i++)
+	{
+		// Bits an earlier clear left stay known only if nothing has written the page since, and never where this fill
+		// may have changed them.
+		ClearedPage& p = m_cleared_pages[i];
+		if (p.stamp != m_mem.PageStamp(i) || written == 0)
+			p.known = 0;
+		p.value = (p.value & ~written) | (fill & written);
+		p.known |= written;
+	}
+}
+
+void GSRendererHW::StampClearedPages(u32 page, u32 count)
+{
+	if (page + count > GS_MAX_PAGES)
+		return;
+
+	for (u32 i = page; i < page + count; i++)
+		m_cleared_pages[i].stamp = m_mem.PageStamp(i);
+}
+
 void GSRendererHW::ClearGSLocalMemory(const GSOffset& off, const GSVector4i& r, u32 vert_color)
 {
 	GL_INS("HW: ClearGSLocalMemory(): %08X %d,%d => %d,%d @ BP %x BW %u %s", vert_color, r.x, r.y, r.z, r.w, off.bp(),
@@ -14646,6 +14689,18 @@ void GSRendererHW::ClearGSLocalMemory(const GSOffset& off, const GSVector4i& r, 
 	u32 filled_first_page = 0, filled_rows = 0, filled_word = 0;
 	bool filled_constant = false;
 
+	// The rows of whole pages the fast path covers, filled or found already cleared. The rows after them, written pixel
+	// by pixel, write the same word through the same mask, so wherever they land these pages keep what is noted here.
+	const u32 fast_first_page = off.bp() >> 5;
+	u32 fast_rows = 0;
+	const auto already_cleared = [&](u32 page, u32 keep, u32 fill) {
+		fast_rows++;
+		const bool cleared = ArePagesCleared(page, pages_wide, keep, fill);
+		if (!cleared)
+			NotePagesCleared(page, pages_wide, keep, fill);
+		return cleared;
+	};
+
 	if (left == 0 && top == 0 && (right & (pgs.x - 1)) == 0 && pages_wide <= fbw)
 	{
 		const u32 pixels_per_page = pgs.x * pgs.y;
@@ -14663,7 +14718,10 @@ void GSRendererHW::ClearGSLocalMemory(const GSOffset& off, const GSVector4i& r, 
 			for (u32 current_page = off.bp() >> 5; top < page_aligned_bottom; top += pgs.y, current_page += fbw, filled_rows++)
 			{
 				current_page &= (GS_MAX_PAGES - 1);
+				const bool cleared = already_cleared(current_page, drawing_mask, vert_color & ~drawing_mask);
 				m_mem.MarkPageRangeWritten(current_page, pages_wide);
+				if (cleared)
+					continue;
 				GSVector4i* ptr = reinterpret_cast<GSVector4i*>(m_mem.vm8() + current_page * GS_PAGE_SIZE);
 				GSVector4i* const ptr_end = ptr + iterations_per_page;
 				if (drawing_mask)
@@ -14693,7 +14751,10 @@ void GSRendererHW::ClearGSLocalMemory(const GSOffset& off, const GSVector4i& r, 
 			for (u32 current_page = off.bp() >> 5; top < page_aligned_bottom; top += pgs.y, current_page += fbw)
 			{
 				current_page &= (GS_MAX_PAGES - 1);
+				const bool cleared = already_cleared(current_page, 0xff000000u | drawing_mask, (vert_color & 0x00ffffffu) & ~drawing_mask);
 				m_mem.MarkPageRangeWritten(current_page, pages_wide);
+				if (cleared)
+					continue;
 				GSVector4i* ptr = reinterpret_cast<GSVector4i*>(m_mem.vm8() + current_page * GS_PAGE_SIZE);
 				GSVector4i* const ptr_end = ptr + iterations_per_page;
 #if defined(__clang__)
@@ -14722,7 +14783,10 @@ void GSRendererHW::ClearGSLocalMemory(const GSOffset& off, const GSVector4i& r, 
 			for (u32 current_page = off.bp() >> 5; top < page_aligned_bottom; top += pgs.y, current_page += fbw, filled_rows++)
 			{
 				current_page &= (GS_MAX_PAGES - 1);
+				const bool cleared = already_cleared(current_page, converted_mask * 0x10001u, converted_color * 0x10001u);
 				m_mem.MarkPageRangeWritten(current_page, pages_wide);
+				if (cleared)
+					continue;
 				GSVector4i* ptr = reinterpret_cast<GSVector4i*>(m_mem.vm8() + current_page * GS_PAGE_SIZE);
 				GSVector4i* const ptr_end = ptr + iterations_per_page;
 				if (converted_mask)
@@ -14790,6 +14854,9 @@ void GSRendererHW::ClearGSLocalMemory(const GSOffset& off, const GSVector4i& r, 
 	// The fast path marked its pages by the page numbers it stepped through, which come from the cached FRAME.FBW
 	// and can differ from off's width after a width change. This marks the rows written pixel by pixel.
 	m_mem.MarkPagesWritten(off, r);
+
+	for (u32 row = 0; row < fast_rows; row++)
+		StampClearedPages((fast_first_page + row * fbw) & (GS_MAX_PAGES - 1), pages_wide);
 
 	// Every block of the fast path's pages now holds the filled word, whatever the per-pixel rows wrote (the same
 	// word), so their identities are known without reading them.
