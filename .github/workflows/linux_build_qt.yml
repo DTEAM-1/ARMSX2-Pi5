@@ -23,6 +23,11 @@ on:
       cmakeflags:
         required: true
         type: string
+      archFlags:
+        description: Compiler flags for one CPU. The binary may then use LSE and only runs on that class of core.
+        required: false
+        type: string
+        default: ""
       buildAppImage:
         required: false
         type: boolean
@@ -156,6 +161,8 @@ jobs:
       - name: Generate CMake
         env:
           ADDITIONAL_CMAKE_ARGS: ${{ inputs.cmakeflags }}
+          CFLAGS: ${{ inputs.archFlags }}
+          CXXFLAGS: ${{ inputs.archFlags }}
         run: |
           cmake -B build -G Ninja \
             -DCMAKE_BUILD_TYPE="${{ inputs.cmakeBuildType }}" \
@@ -186,6 +193,7 @@ jobs:
       # One binary covers ARMv8.0 cores without LSE too (cmake/BuildParameters.cmake), so no
       # LSE instruction may sit outside the runtime-dispatched outline-atomics helpers.
       - name: Verify no inline LSE atomics
+        if: inputs.archFlags == ''
         run: bash .github/workflows/scripts/linux/check-no-lse.sh build/bin/armsx2-qt llvm-objdump-17
 
       # The client doesn't report a refused agent, so check the identity reached the binary.

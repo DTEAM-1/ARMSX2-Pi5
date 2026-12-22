@@ -29,4 +29,6 @@ jobs:
       artifactPrefixName: "armsx2-pi5"
       compiler: clang
       cmakeflags: ""
+      # Cortex-A76. -march has to be given: cmake/BuildParameters.cmake adds armv8-a when it is not.
+      archFlags: "-march=armv8.2-a+crypto+dotprod+rcpc -mtune=cortex-a76"
       buildAppImage: true
