@@ -12,8 +12,8 @@
   ps2auto.py train BUILD[+mesa] NAME...
                                       prepare the recording of a PGO profile: each state plays for
                                       90 s with an instrumented build, at the next launch of any game
-  ps2auto.py look NAME BUILD[+OPTION...]
-                                      prepare one run that follows the frame time of a scene, tries a few
+  ps2auto.py look NAME[,NAME...] BUILD[+OPTION...]
+                                      prepare one run per state that follows the frame time of a scene, tries a few
                                       settings while it plays, then lists every draw of its last frame
   ps2auto.py cancel                   forget what is prepared
 
@@ -44,8 +44,8 @@ OPTIONS = {"nocache", "noanswers", "direct", "zquant", "mesa", "fulltiles", "unl
 RUN_SECONDS = 68
 INI = DATA + "inis/PCSX2.ini"
 LOOK_SECONDS, TRY_SECONDS = 55, 6
-TRIES = [("as set", None), ("merge passes", ("CoalesceRenderPasses", "true")), ("as set", None),
-         ("merge passes", ("CoalesceRenderPasses", "true")), ("least blending", ("accurate_blending_unit", "0"))]
+TRIES = [("as set", None), ("least blending", ("accurate_blending_unit", "0")), ("as set", None),
+         ("nearest filter", ("filter", "0")), ("no mipmaps", ("hw_mipmap", "false"))]
 
 
 def stop(msg):
@@ -233,9 +233,9 @@ def train(spec, *names):
 def look(name, spec):
     bench(name, 1, "LOOK=" + spec)
     plan = json.load(open(PLAN))
-    plan.update(name=f"LOOK_{name}_{time.strftime('%m%d_%H%M')}", look=True)
+    plan.update(name=f"LOOK_{name if ',' not in name else 'SEVERAL'}_{time.strftime('%m%d_%H%M')}", look=True)
     json.dump(plan, open(PLAN, "w"), indent=1)
-    print("This one takes about 2 minutes.")
+    print(f"This takes about {2 * len(plan['runs'])} minutes in all.")
 
 
 def bench(names, rounds, *configs):
@@ -502,7 +502,7 @@ def run(argv):
 
     for i, r in enumerate(plan["runs"], 1):
         windows, problem, rows = one_run(plan, r, argv)
-        notes += rows
+        notes += [f"--- {r['state']}"] * bool(rows) + rows
         if problem == "left":
             notes.append("STOP: the game was closed by hand")
             report(i - 1)
