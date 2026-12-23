@@ -18,8 +18,9 @@
 
 Options: nocache (no V3DV buffer cache), noanswers (the cache only keeps the mappings), direct
 (submit from the calling thread), zquant (PS2 depth rounding, for builds that skip it), mesa (our
-newest Mesa driver instead of the system's; it does without the buffer cache), and unlimited (no
-frame limiter, for games that reach full speed).
+newest Mesa driver instead of the system's; it does without the buffer cache), fulltiles (render
+every tile of a pass, as before our change to the driver), and unlimited (no frame limiter, for
+games that reach full speed).
 
 Each run starts the game from the save state, measures one period of 30 s that begins at least
 8 s after the load, then closes it with SIGTERM: a little over a minute. The order of the builds
@@ -38,7 +39,7 @@ PROFILES = AUTO + "profiles/"
 TRAIN_SECONDS = 90
 REPORT = "/dev/shm/v3dv_mapcache.txt"  # written when the emulator exits normally
 WINDOWS, SETTLE, PERIOD, LIMIT = 1, 8, 30, 120
-OPTIONS = {"nocache", "noanswers", "direct", "zquant", "mesa", "unlimited"}
+OPTIONS = {"nocache", "noanswers", "direct", "zquant", "mesa", "fulltiles", "unlimited"}
 RUN_SECONDS = 68
 INI = DATA + "inis/PCSX2.ini"
 LOOK_SECONDS, TRY_SECONDS = 55, 6
@@ -65,6 +66,11 @@ def builds():
 def mesas():
     found = [m[1] for p in glob.glob(D + "mesa-*/icd.json") if (m := re.search(r"/mesa-([\d.]+)/", p))]
     return sorted(found, key=lambda v: [int(x) for x in v.split(".")])
+
+
+def draws_only(version):
+    """Whether this driver of ours has the change that renders only the tiles drawn to."""
+    return b"V3DV_DRAW_TILES" in open(f"{D}mesa-{version}/libvulkan_broadcom.so", "rb").read()
 
 
 def install_mesa(z, data):
@@ -117,7 +123,7 @@ def install():
         shutil.rmtree(work)
         os.remove(z)
     print("Builds:", ", ".join(builds()))
-    print("Mesa drivers:", ", ".join(mesas()) or "the system's only")
+    print("Mesa drivers:", ", ".join(v + (" (draws only)" if draws_only(v) else "") for v in mesas()) or "the system's only")
     print("OK")
 
 
@@ -407,6 +413,8 @@ def one_run(plan, r, argv):
     env["ARMSX2_MESA"] = r.get("mesa", "")
     if "zquant" in on:
         env["ARMSX2_PS2_Z_QUANTIZATION"] = "1"
+    if "fulltiles" in on:
+        env["V3DV_DRAW_TILES"] = "0"
     for f in (LOG, REPORT):
         if os.path.exists(f):
             os.remove(f)
