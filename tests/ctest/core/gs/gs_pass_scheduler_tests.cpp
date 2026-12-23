@@ -29,6 +29,8 @@ namespace
 	public:
 		std::vector<Emitted> emitted;
 
+		explicit RecordingDevice(bool row_path = false) { m_rows_defer = row_path; }
+
 		void DoRenderHW(GSHWDrawConfig& config) override
 		{
 			emitted.push_back({config.rt, config.ds, config.rt->GetState(), config.indices[0]});
@@ -122,6 +124,33 @@ TEST(GSPassScheduler, PingPongBecomesOneRunPerTarget)
 	EXPECT_EQ(dev.emitted[3].rt, b.get());
 	EXPECT_TRUE(sched.IsEmpty());
 	EXPECT_FALSE(sched.References(a.get()));
+}
+
+// Rows, which most draws are, are grouped like the others, also on a backend with a row path of its own (Vulkan).
+TEST(GSPassScheduler, RowsAreGroupedToo)
+{
+	const bool was_on = GSConfig.CoalesceRenderPasses;
+	GSConfig.CoalesceRenderPasses = true;
+	for (const bool row_path : {false, true})
+	{
+		auto a = Target();
+		auto b = Target();
+		RecordingDevice dev(row_path);
+		GSRowDeviceCache cache = {};
+		std::vector<std::unique_ptr<Draw>> draws;
+		for (u16 i = 0; i < 6; i++)
+		{
+			draws.push_back(std::make_unique<Draw>((i & 1) ? b.get() : a.get(), nullptr, static_cast<u16>(10 + i)));
+			dev.DrawRow(draws.back()->config, cache);
+		}
+		EXPECT_TRUE(dev.emitted.empty()) << row_path;
+		dev.FlushDeferredDraws();
+		ASSERT_EQ(dev.emitted.size(), 6u) << row_path;
+		const u16 expected[] = {10, 12, 14, 11, 13, 15};
+		for (size_t i = 0; i < 6; i++)
+			EXPECT_EQ(dev.emitted[i].first_index, expected[i]) << row_path << " " << i;
+	}
+	GSConfig.CoalesceRenderPasses = was_on;
 }
 
 // Read after write: a draw sampling a target that a queued draw writes cannot be moved.
