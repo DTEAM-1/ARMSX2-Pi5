@@ -4,6 +4,8 @@
 
   ps2auto.py install                  install the fork's AppImages and Mesa drivers found as .zip in tg_shots
   ps2auto.py state NAME               keep, under NAME, the save state of slot 1 of the last game played
+  ps2auto.py adopt NAME=TITLE ...     keep the slot 1 states of games already played; TITLE is part of
+                                      the game's title, as in GT3="gran turismo 3"
   ps2auto.py states                   list the states kept
   ps2auto.py bench NAME[,NAME...] ROUNDS LABEL=BUILD[+OPTION...] ...
                                       prepare a comparison; it runs at the next launch of the game
@@ -25,6 +27,7 @@ D = "/opt/retropie/emulators/armsx2/"
 HOME = os.path.expanduser("~") + "/"
 AUTO = HOME + "ps2auto/"
 SHOTS = HOME + "tg_shots/"
+ROMS = HOME + "RetroPie/roms/ps2/"
 DATA = HOME + ".config/ARMSX2/"
 LOG = DATA + "logs/emulog.txt"
 PLAN = AUTO + "plan.json"
@@ -111,6 +114,26 @@ def install():
     print("OK")
 
 
+def slot1_states():
+    """The save states of slot 1, newest first, as {serial: file}."""
+    folder = "sstates"
+    try:
+        m = re.search(r"^Savestates\s*=\s*(.+)$", open(DATA + "inis/PCSX2.ini").read(), re.M)
+        folder = m[1].strip() if m else folder
+    except OSError:
+        pass
+    found = {}
+    for p in sorted(glob.glob(os.path.join(DATA, folder, "* (*).01.p2s")), key=os.path.getmtime, reverse=True):
+        found.setdefault(os.path.basename(p).split(" (")[0], p)
+    return found
+
+
+def store(name, serial, rom, src):
+    os.makedirs(AUTO + "states", exist_ok=True)
+    shutil.copy2(src, f"{AUTO}states/{name}.p2s")
+    json.dump({"serial": serial, "rom": rom}, open(f"{AUTO}states/{name}.json", "w"))
+
+
 def keep_state(name):
     if running():
         stop("close the game first")
@@ -121,19 +144,40 @@ def keep_state(name):
     rom = re.findall(r"isoFile open ok: (.+)", log)
     if not serial or not rom:
         stop("the log of the last game was not found")
-    folder = "sstates"
-    try:
-        m = re.search(r"^Savestates\s*=\s*(.+)$", open(DATA + "inis/PCSX2.ini").read(), re.M)
-        folder = m[1].strip() if m else folder
-    except OSError:
-        pass
-    found = glob.glob(os.path.join(DATA, folder, f"{glob.escape(serial[-1])} (*).01.p2s"))
-    if not found:
+    src = slot1_states().get(serial[-1])
+    if not src:
         stop(f"no save state in slot 1 for {serial[-1]}: press Select + R1 in the game")
-    src = max(found, key=os.path.getmtime)
-    os.makedirs(AUTO + "states", exist_ok=True)
-    shutil.copy2(src, f"{AUTO}states/{name}.p2s")
-    json.dump({"serial": serial[-1], "rom": rom[-1].strip()}, open(f"{AUTO}states/{name}.json", "w"))
+    store(name, serial[-1], rom[-1].strip(), src)
+    list_states()
+
+
+def words(title):
+    roman = {"ii": "2", "iii": "3", "iv": "4", "v": "5"}
+    return [roman.get(w, w) for w in re.findall(r"[a-z0-9]+", title.lower().replace("'", ""))]
+
+
+def adopt(*wanted):
+    if running():
+        stop("close the game first")
+    index = next(iter(glob.glob(D + "*/usr/**/GameIndex.yaml", recursive=True)), "")
+    if not index:
+        stop("GameIndex.yaml was not found")
+    names = dict(re.findall(r'^([A-Z]{4}-\d{5}):[^\n]*\n(?:  [^\n]*\n)*?  name: "?([^"\n]+)', open(index, encoding="utf-8").read(), re.M))
+    states = slot1_states()
+    roms = [os.path.join(p, f) for p, _, fs in os.walk(ROMS) for f in fs if f.lower().endswith((".chd", ".iso", ".cso", ".zso", ".bin"))]
+    for w in wanted:
+        name, _, title = w.partition("=")
+        if not re.fullmatch(r"[\w-]+", name) or not words(title):
+            stop(f"expected NAME=TITLE, not {w}")
+        fits = lambda text: set(words(title)) <= set(words(text))
+        serials = [x for x in states if fits(names.get(x, ""))]
+        games = sorted(p for p in roms if fits(os.path.basename(p)))
+        if not serials:
+            print(f"{name}: no save state in slot 1 (press Select + R1 in the game)")
+        elif len(games) != 1:
+            print(f"{name}: " + ("no game file with this title" if not games else "several game files: " + ", ".join(os.path.basename(g) for g in games)))
+        else:
+            store(name, serials[0], games[0], states[serials[0]])
     list_states()
 
 
@@ -346,6 +390,8 @@ def main():
         install()
     elif cmd == "state" and len(args) == 1:
         keep_state(*args)
+    elif cmd == "adopt" and args:
+        adopt(*args)
     elif cmd == "states" and not args:
         list_states()
     elif cmd == "train" and len(args) >= 2:
