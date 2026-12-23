@@ -1,0 +1,65 @@
+# Mesa's Vulkan driver for the Raspberry Pi 5, built alone and used by ARMSX2 only (VK_DRIVER_FILES).
+# From 26.3 it reads the render target in the tile buffer; before that, V3DV ended the tile job, a
+# full store and reload of the target, at each barrier of a draw that reads what it draws on.
+name: Raspberry Pi 5 Mesa
+
+on:
+  push:
+    branches:
+      - rpi5-mesa
+    paths:
+      - .github/workflows/rpi5-mesa.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  MESA_VERSION: 26.3.3
+  MESA_SHA256: 36d5dd6f96244ceb3ab27e93cd20da63c8c57800151d032955d4d7adc81df025
+
+jobs:
+  v3dv:
+    name: V3DV arm64 (Debian Trixie)
+    runs-on: ubuntu-24.04-arm
+    container: debian:trixie
+    timeout-minutes: 40
+    steps:
+      - name: Install packages
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            bison build-essential ca-certificates curl flex glslang-tools libdrm-dev libexpat1-dev libudev-dev \
+            libx11-dev libx11-xcb-dev libxcb-dri3-dev libxcb-keysyms1-dev libxcb-present-dev libxcb-randr0-dev \
+            libxcb-shm0-dev libxcb-sync-dev libxcb-xfixes0-dev libxcb1-dev libxrandr-dev libxshmfence-dev \
+            libzstd-dev meson ninja-build pkg-config python3-mako python3-packaging python3-yaml xz-utils zlib1g-dev
+
+      - name: Download
+        run: |
+          curl -fsSL --retry 5 -o mesa.tar.xz "https://archive.mesa3d.org/mesa-$MESA_VERSION.tar.xz"
+          echo "$MESA_SHA256  mesa.tar.xz" | sha256sum -c
+          mkdir src && tar -xJf mesa.tar.xz -C src --strip-components=1
+
+      - name: Build
+        run: |
+          meson setup build src --buildtype=release -Db_ndebug=true \
+            -Dc_args=-mcpu=cortex-a76 -Dcpp_args=-mcpu=cortex-a76 \
+            -Dvulkan-drivers=broadcom -Dgallium-drivers= -Dplatforms=x11 -Dvideo-codecs= \
+            -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dglx=disabled -Degl=disabled -Dgbm=disabled \
+            -Dllvm=disabled -Dbuild-tests=false
+          ninja -C build
+
+      - name: Package
+        run: |
+          LIB=$(find build -name libvulkan_broadcom.so)
+          nm -D "$LIB" | grep -q vk_icdGetInstanceProcAddr
+          if ldd "$LIB" | grep "not found"; then exit 1; fi
+          mkdir -p "mesa-$MESA_VERSION" && cp "$LIB" src/docs/license.rst "mesa-$MESA_VERSION/"
+          strip --strip-debug "mesa-$MESA_VERSION/libvulkan_broadcom.so"
+          ls -l "mesa-$MESA_VERSION"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: armsx2-pi5-mesa-${{ env.MESA_VERSION }}
+          path: mesa-${{ env.MESA_VERSION }}*/
+          if-no-files-found: error
