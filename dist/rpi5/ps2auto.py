@@ -9,7 +9,8 @@
   ps2auto.py states                   list the states kept
   ps2auto.py bench NAME[,NAME...] ROUNDS LABEL=BUILD[+OPTION...] ...
                                       prepare a comparison; it runs at the next launch of the game
-  ps2auto.py train BUILD NAME...      prepare the recording of a PGO profile: each state plays for
+  ps2auto.py train BUILD[+mesa] NAME...
+                                      prepare the recording of a PGO profile: each state plays for
                                       90 s with an instrumented build, at the next launch of any game
   ps2auto.py look NAME BUILD[+OPTION...]
                                       prepare one run that follows the frame time of a scene, tries a few
@@ -202,9 +203,12 @@ def list_states():
     print("OK")
 
 
-def train(build, *names):
+def train(spec, *names):
     if running():
         stop("close the game first")
+    build, *flags = spec.split("+")
+    if set(flags) - {"mesa"} or (flags and not mesas()):
+        stop("only +mesa can follow the build, with a Mesa driver of ours installed")
     if build not in builds():
         stop(f"build {build} is not installed ({', '.join(builds())})")
     if b"__llvm_profile" not in open(f"{D}{build}/usr/bin/armsx2-qt", "rb").read():
@@ -216,10 +220,10 @@ def train(build, *names):
         info = json.load(open(f"{AUTO}states/{n}.json"))
         if not os.path.isfile(info.get("rom", "")):
             stop(f"state {n} does not know its game: play it, press Select + R1, and keep it again")
-        runs.append(dict(info, label=n, state=n, build=build, options=[], round=1))
+        runs.append(dict(info, label=n, state=n, build=build, options=flags, mesa=mesas()[-1] if flags else "", round=1))
     shutil.rmtree(PROFILES, ignore_errors=True)
     os.makedirs(PROFILES)
-    plan = {"name": f"TRAIN_{time.strftime('%m%d_%H%M')}", "train": True, "configs": [build], "runs": runs}
+    plan = {"name": f"TRAIN_{time.strftime('%m%d_%H%M')}", "train": True, "configs": [spec], "runs": runs}
     json.dump(plan, open(PLAN, "w"), indent=1)
     print(f"{len(runs)} recordings, about {max(1, round(len(runs) * (TRAIN_SECONDS + 15) / 60))} minutes: {' '.join(names)}")
     print("Now launch any PS2 game from EmulationStation and leave the gamepad alone. It will be slow.")
