@@ -20,7 +20,8 @@
 Options: nocache (no V3DV buffer cache), noanswers (the cache only keeps the mappings), direct
 (submit from the calling thread), zquant (PS2 depth rounding, for builds that skip it), mesa (our
 newest Mesa driver instead of the system's; it does without the buffer cache), fulltiles (render
-every tile of a pass, as before our change to the driver), and unlimited (no frame limiter, for
+every tile of a pass, as before our change to the driver), merge (group render passes per target,
+ARMSX2's CoalesceRenderPasses), and unlimited (no frame limiter, for
 games that reach full speed).
 
 Each run starts the game from the save state, measures one period of 30 s that begins at least
@@ -40,12 +41,12 @@ PROFILES = AUTO + "profiles/"
 TRAIN_SECONDS = 90
 REPORT = "/dev/shm/v3dv_mapcache.txt"  # written when the emulator exits normally
 WINDOWS, SETTLE, PERIOD, LIMIT = 1, 8, 30, 120
-OPTIONS = {"nocache", "noanswers", "direct", "zquant", "mesa", "fulltiles", "unlimited"}
+OPTIONS = {"nocache", "noanswers", "direct", "zquant", "mesa", "fulltiles", "merge", "unlimited"}
 RUN_SECONDS = 68
 INI = DATA + "inis/PCSX2.ini"
 LOOK_SECONDS, TRY_SECONDS = 55, 6
 TRIES = [("as set", None), ("least blending", ("accurate_blending_unit", "0")), ("as set", None),
-         ("nearest filter", ("filter", "0")), ("no mipmaps", ("hw_mipmap", "false"))]
+         ("merge passes", ("CoalesceRenderPasses", "true"))]
 
 
 def stop(msg):
@@ -395,16 +396,21 @@ def inspect(plan, tag):
     return rows
 
 
-def allow_control():
-    """Opens the control socket for this run; returns the settings file as it was."""
+def change_settings(changes):
+    """Changes the emulator's settings for one run; returns the settings file as it was."""
     if os.path.exists(INI + ".ps2auto"):  # an earlier session was cut short
         shutil.copy2(INI + ".ps2auto", INI)
     text = open(INI).read()
-    lines = [x for x in text.split("\n") if not re.match(r"EnablePINE\s*=", x)]
-    if "[EmuCore]" not in lines:
-        lines.append("[EmuCore]")
-    lines.insert(lines.index("[EmuCore]") + 1, "EnablePINE = true")
     shutil.copy2(INI, INI + ".ps2auto")
+    lines = text.split("\n")
+    for section, key, value in changes:
+        head = f"[{section}]"
+        if head not in lines:
+            lines.append(head)
+        at = lines.index(head) + 1
+        end = next((i for i in range(at, len(lines)) if lines[i].startswith("[")), len(lines))
+        kept = [x for x in lines[at:end] if not re.match(re.escape(key) + r"\s*=", x)]
+        lines[at:end] = [f"{key} = {value}"] + kept
     open(INI, "w").write("\n".join(lines))
     return text
 
@@ -428,7 +434,8 @@ def one_run(plan, r, argv):
         env["LLVM_PROFILE_FILE"] = PROFILES + "armsx2-%m.profraw"  # every run adds to the same file
         before = profile_time()
     extra = ["-unlimited"] if "unlimited" in on else []
-    settings, rows = allow_control() if plan.get("look") else None, []
+    changes = [("EmuCore", "EnablePINE", "true")] * bool(plan.get("look")) + [("EmuCore/GS", "CoalesceRenderPasses", "true")] * ("merge" in on)
+    settings, rows = change_settings(changes) if changes else None, []
     tag = f"{SHOTS}AUTO_{plan['name']}_{r['state']}_{r['round']}{r['label']}"
     p = sp.Popen([D + "armsx2.sh", "-statefile", f"{AUTO}states/{r['state']}.p2s", *extra, *argv], env=env)
     start, windows, problem, loaded = time.time(), [], "", 0
