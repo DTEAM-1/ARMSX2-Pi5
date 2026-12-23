@@ -13481,6 +13481,7 @@ SLAJ-25053:
   clampModes:
     vuClampMode: 3 # Fixes buggy lighting in the garage.
   gsHWFixes:
+    coalesceRenderPasses: 1 # Reflection maps are drawn in turns with the frame: 151 passes become 43.
     recommendedBlendingLevel: 3 # Improves car reflections.
     halfPixelOffset: 5 # Fixes depth lines.
     autoFlush: 1 # Fixes blur and obscures sun behind objects.
@@ -14098,6 +14099,7 @@ SLED-52597:
   clampModes:
     vuClampMode: 3 # Fixes buggy lighting in the garage.
   gsHWFixes:
+    coalesceRenderPasses: 1 # Reflection maps are drawn in turns with the frame: 151 passes become 43.
     recommendedBlendingLevel: 3 # Improves car reflections.
     halfPixelOffset: 5 # Fixes depth lines.
     autoFlush: 1 # Fixes blur and obscures sun behind objects.
@@ -21041,6 +21043,7 @@ SLES-52584:
   clampModes:
     vuClampMode: 3 # Fixes buggy lighting in the garage.
   gsHWFixes:
+    coalesceRenderPasses: 1 # Reflection maps are drawn in turns with the frame: 151 passes become 43.
     recommendedBlendingLevel: 3 # Improves car reflections.
     halfPixelOffset: 5 # Fixes depth lines.
     autoFlush: 1 # Fixes blur and obscures sun behind objects.
@@ -21058,6 +21061,7 @@ SLES-52585:
   clampModes:
     vuClampMode: 3 # Fixes buggy lighting in the garage.
   gsHWFixes:
+    coalesceRenderPasses: 1 # Reflection maps are drawn in turns with the frame: 151 passes become 43.
     recommendedBlendingLevel: 3 # Improves car reflections.
     halfPixelOffset: 5 # Fixes depth lines.
     autoFlush: 1 # Fixes blur and obscures sun behind objects.
@@ -32451,6 +32455,7 @@ SLKA-25206:
   clampModes:
     vuClampMode: 3 # Fixes buggy lighting in the garage.
   gsHWFixes:
+    coalesceRenderPasses: 1 # Reflection maps are drawn in turns with the frame: 151 passes become 43.
     recommendedBlendingLevel: 3 # Improves car reflections.
     halfPixelOffset: 5 # Fixes depth lines.
     autoFlush: 1 # Fixes blur and obscures sun behind objects.
@@ -36437,6 +36442,7 @@ SLPM-60246:
   clampModes:
     vuClampMode: 3 # Fixes buggy lighting in the garage.
   gsHWFixes:
+    coalesceRenderPasses: 1 # Reflection maps are drawn in turns with the frame: 151 passes become 43.
     recommendedBlendingLevel: 3 # Improves car reflections.
     halfPixelOffset: 5 # Fixes depth lines.
     autoFlush: 1 # Fixes blur and obscures sun behind objects.
@@ -45979,6 +45985,7 @@ SLPM-65719:
   clampModes:
     vuClampMode: 3 # Fixes buggy lighting in the garage.
   gsHWFixes:
+    coalesceRenderPasses: 1 # Reflection maps are drawn in turns with the frame: 151 passes become 43.
     recommendedBlendingLevel: 3 # Improves car reflections.
     halfPixelOffset: 5 # Fixes depth lines.
     autoFlush: 1 # Fixes blur and obscures sun behind objects.
@@ -47426,6 +47433,7 @@ SLPM-65958:
   clampModes:
     vuClampMode: 3 # Fixes buggy lighting in the garage.
   gsHWFixes:
+    coalesceRenderPasses: 1 # Reflection maps are drawn in turns with the frame: 151 passes become 43.
     recommendedBlendingLevel: 3 # Improves car reflections.
     halfPixelOffset: 5 # Fixes depth lines.
     autoFlush: 1 # Fixes blur and obscures sun behind objects.
@@ -53801,6 +53809,7 @@ SLPM-66962:
   clampModes:
     vuClampMode: 3 # Fixes buggy lighting in the garage.
   gsHWFixes:
+    coalesceRenderPasses: 1 # Reflection maps are drawn in turns with the frame: 151 passes become 43.
     recommendedBlendingLevel: 3 # Improves car reflections.
     halfPixelOffset: 5 # Fixes depth lines.
     autoFlush: 1 # Fixes blur and obscures sun behind objects.
@@ -70854,6 +70863,7 @@ SLUS-21050:
   clampModes:
     vuClampMode: 3 # Fixes buggy lighting in the garage.
   gsHWFixes:
+    coalesceRenderPasses: 1 # Reflection maps are drawn in turns with the frame: 151 passes become 43.
     recommendedBlendingLevel: 3 # Improves car reflections.
     halfPixelOffset: 5 # Fixes depth lines.
     autoFlush: 1 # Fixes blur and obscures sun behind objects.
@@ -76779,6 +76789,7 @@ SLUS-29113:
   clampModes:
     vuClampMode: 3 # Fixes buggy lighting in the garage.
   gsHWFixes:
+    coalesceRenderPasses: 1 # Reflection maps are drawn in turns with the frame: 151 passes become 43.
     recommendedBlendingLevel: 3 # Improves car reflections.
     halfPixelOffset: 5 # Fixes depth lines.
     autoFlush: 1 # Fixes blur and obscures sun behind objects.

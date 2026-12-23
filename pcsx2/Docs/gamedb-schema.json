@@ -228,6 +228,11 @@
               "minimum": 0,
               "maximum": 1
             },
+            "coalesceRenderPasses": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1
+            },
             "mipmap": {
               "type": "integer",
               "minimum": 0,

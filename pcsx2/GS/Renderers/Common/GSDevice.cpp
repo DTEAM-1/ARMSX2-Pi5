@@ -1331,13 +1331,13 @@ bool GSDevice::DeferredDrawsReference(const GSTexture* tex) const
 void GSDevice::DrawRow(GSHWDrawConfig& config, GSRowDeviceCache& cache)
 {
 	m_rows_serial++;
-	// A backend without a row path of its own (no m_rows_defer: DoDrawRow is the default, DoRenderHW) draws a row
-	// exactly as RenderHW would, so with coalescing on it goes through RenderHW and the scheduler can hold it. Drawn
-	// below, it would flush the queue and start a pass of its own, and since most draws in a frame are state-table
-	// rows, coalescing would never get a run together on those backends (Metal: Dirge of Cerberus ~600 passes per
-	// frame with it on or off).
-	if (!m_rows_defer && GSConfig.CoalesceRenderPasses && !m_flushing)
+	// With coalescing on, a row goes through RenderHW so that the scheduler can hold it. Drawn below, it would flush the
+	// queue and start a pass of its own, and since most draws in a frame are state-table rows, coalescing would never
+	// get a run together (Metal: Dirge of Cerberus ~600 passes per frame with it on or off). A backend with a row path
+	// of its own (Vulkan) gives it up for this.
+	if (GSConfig.CoalesceRenderPasses && !m_flushing)
 	{
+		FlushDeferredRows(); // rows left from before coalescing was turned on
 		RenderHW(config);
 		return;
 	}
