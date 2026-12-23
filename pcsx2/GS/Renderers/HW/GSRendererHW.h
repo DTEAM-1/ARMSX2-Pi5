@@ -16,6 +16,8 @@
 #include "GS/GSState.h"
 #include "GS/MultiISA.h"
 
+#include <array>
+
 class GSRendererHW;
 MULTI_ISA_DEF(class GSRendererHWFunctions;)
 MULTI_ISA_DEF(void GSRendererHWPopulateFunctions(GSRendererHW& renderer);)
@@ -84,6 +86,24 @@ private:
 	bool TryGSMemClear(bool no_rt, bool preserve_rt, bool invalidate_rt, u32 rt_end_bp, bool no_ds,
 		bool preserve_z, bool invalidate_z, u32 ds_end_bp);
 	void ClearGSLocalMemory(const GSOffset& off, const GSVector4i& r, u32 vert_color);
+
+	/// What the clears have left in each page of local memory: every 32-bit word of the page has `value` in the bits of
+	/// `known`, for as long as the page's write stamp is still `stamp`. A game that clears its buffers every frame
+	/// repeats the same fill over memory nothing else has written (the draws go to the GPU), so the fill is skipped.
+	struct ClearedPage
+	{
+		u64 stamp = 0;
+		u32 known = 0;
+		u32 value = 0;
+	};
+	std::array<ClearedPage, GS_MAX_PAGES> m_cleared_pages = {};
+
+	/// Whether the `count` pages from `page` already hold what `word = (word & keep) | fill` would write.
+	bool ArePagesCleared(u32 page, u32 count, u32 keep, u32 fill) const;
+	/// Records that fill. Before the pages are marked written, as it compares their stamps.
+	void NotePagesCleared(u32 page, u32 count, u32 keep, u32 fill);
+	/// Takes the pages' current stamps, once every mark of the clear is made.
+	void StampClearedPages(u32 page, u32 count);
 	bool DetectDoubleHalfClear(bool& no_rt, bool& no_ds);
 	bool DetectStripedDoubleClear(bool& no_rt, bool& no_ds);
 	bool DetectRedundantBufferClear(bool& no_rt, bool& no_ds, u32 fm_mask);
