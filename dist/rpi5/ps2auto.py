@@ -2,22 +2,23 @@
 # SPDX-License-Identifier: GPL-3.0+
 """Unattended ARMSX2 runs on the Raspberry Pi 5, from save states.
 
-  ps2auto.py install                  install the fork's AppImages found as .zip in tg_shots
+  ps2auto.py install                  install the fork's AppImages and Mesa drivers found as .zip in tg_shots
   ps2auto.py state NAME               keep, under NAME, the save state of slot 1 of the last game played
   ps2auto.py states                   list the states kept
-  ps2auto.py bench NAME ROUNDS LABEL=BUILD[+OPTION...] ...
+  ps2auto.py bench NAME[,NAME...] ROUNDS LABEL=BUILD[+OPTION...] ...
                                       prepare a comparison; it runs at the next launch of the game
   ps2auto.py train BUILD NAME...      prepare the recording of a PGO profile: each state plays for
                                       90 s with an instrumented build, at the next launch of any game
   ps2auto.py cancel                   forget what is prepared
 
 Options: nocache (no V3DV buffer cache), noanswers (the cache only keeps the mappings), direct
-(submit from the calling thread), zquant (PS2 depth rounding, for builds that skip it), and
-unlimited (no frame limiter, for games that reach full speed).
+(submit from the calling thread), zquant (PS2 depth rounding, for builds that skip it), mesa (our
+newest Mesa driver instead of the system's; it does without the buffer cache), and unlimited (no
+frame limiter, for games that reach full speed).
 
 Each run starts the game from the save state, measures one period of 30 s that begins at least
-8 s after the load, then closes it with SIGTERM: a little over a minute. The order of the builds changes every round, so
-a chip that warms up does not favour the first one. Leaving the game by hand stops the session."""
+8 s after the load, then closes it with SIGTERM: a little over a minute. The order of the builds
+changes every round, so a chip that warms up does not favour the first one. Leaving the game by hand stops the session."""
 import glob, json, os, re, shutil, signal, statistics, subprocess as sp, sys, time, zipfile
 
 D = "/opt/retropie/emulators/armsx2/"
@@ -31,7 +32,7 @@ PROFILES = AUTO + "profiles/"
 TRAIN_SECONDS = 90
 REPORT = "/dev/shm/v3dv_mapcache.txt"  # written when the emulator exits normally
 WINDOWS, SETTLE, PERIOD, LIMIT = 1, 8, 30, 120
-OPTIONS = {"nocache", "noanswers", "direct", "zquant", "unlimited"}
+OPTIONS = {"nocache", "noanswers", "direct", "zquant", "mesa", "unlimited"}
 RUN_SECONDS = 68
 
 
@@ -51,6 +52,31 @@ def builds():
     return sorted(os.path.basename(p[: -len("/usr/bin/armsx2-qt")]) for p in glob.glob(D + "*/usr/bin/armsx2-qt"))
 
 
+def mesas():
+    found = [m[1] for p in glob.glob(D + "mesa-*/icd.json") if (m := re.search(r"/mesa-([\d.]+)/", p))]
+    return sorted(found, key=lambda v: [int(x) for x in v.split(".")])
+
+
+def install_mesa(z, data):
+    m = re.search(rb"Mesa (\d+\.\d+\.\d+)", data)
+    if not m or data[:4] != b"\x7fELF" or data[18] != 183:
+        stop("this Mesa driver is damaged or not for arm64")
+    home = f"{D}mesa-{m[1].decode()}"
+    work = SHOTS + "extract_mesa"
+    shutil.rmtree(work, ignore_errors=True)
+    os.mkdir(work)
+    open(work + "/libvulkan_broadcom.so", "wb").write(data)
+    icd = {"file_format_version": "1.0.0", "ICD": {"library_path": home + "/libvulkan_broadcom.so", "api_version": "1.3.0"}}
+    json.dump(icd, open(work + "/icd.json", "w"))
+    root("rm", "-rf", home)
+    root("mv", work, home)
+    root("chmod", "-R", "a+rX", home)
+    missing = sp.run(["ldd", home + "/libvulkan_broadcom.so"], capture_output=True, text=True).stdout
+    if "not found" in missing:
+        stop("libraries missing: " + ", ".join(l.split()[0] for l in missing.splitlines() if "not found" in l))
+    os.remove(z)
+
+
 def install():
     if running():
         stop("close the game first")
@@ -58,6 +84,10 @@ def install():
         if not zipfile.is_zipfile(z):
             continue
         with zipfile.ZipFile(z) as f:
+            driver = [n for n in f.namelist() if n.endswith("libvulkan_broadcom.so")]
+            if driver:
+                install_mesa(z, f.read(driver[0]))
+                continue
             found = [(m[1], n) for n in f.namelist() if (m := re.search(r"armsx2-pi5-pr\[(\d+)\].*\.AppImage$", n))]
             if not found:
                 continue
@@ -77,6 +107,7 @@ def install():
         shutil.rmtree(work)
         os.remove(z)
     print("Builds:", ", ".join(builds()))
+    print("Mesa drivers:", ", ".join(mesas()) or "the system's only")
     print("OK")
 
 
@@ -138,11 +169,21 @@ def train(build, *names):
     print("OK")
 
 
-def bench(state, rounds, *configs):
+def bench(names, rounds, *configs):
     if running():
         stop("close the game first")
-    if not os.path.isfile(f"{AUTO}states/{state}.p2s"):
-        stop(f"no state {state}")
+    states = []
+    for n in names.split(","):
+        try:
+            info = json.load(open(f"{AUTO}states/{n}.json"))
+        except OSError:
+            info = {}
+        if not os.path.isfile(f"{AUTO}states/{n}.p2s") or not os.path.isfile(info.get("rom", "")):
+            print(f"Left out: {n} (play it, press Select + R1, leave, then: ps2auto.py state {n})")
+        else:
+            states.append(dict(info, state=n))
+    if not states:
+        stop("no state to run")
     runs, labels = [], []
     for c in configs:
         label, _, spec = c.partition("=")
@@ -153,20 +194,22 @@ def bench(state, rounds, *configs):
             stop(f"build {build} is not installed ({', '.join(builds())})")
         if set(flags) - OPTIONS:
             stop(f"unknown option in {c}")
+        if "mesa" in flags and not mesas():
+            stop("no Mesa driver of ours is installed")
         labels.append(label)
-        runs.append({"label": label, "build": build, "options": flags})
+        runs.append({"label": label, "build": build, "options": flags, "mesa": mesas()[-1] if "mesa" in flags else ""})
     order = []
-    for i in range(int(rounds)):
-        turn = runs[i % len(runs):] + runs[:i % len(runs)]
-        order += [dict(r, round=i + 1) for r in (turn[::-1] if i % 2 else turn)]
+    for st in states:
+        for i in range(int(rounds)):
+            turn = runs[i % len(runs):] + runs[:i % len(runs)]
+            order += [dict(r, round=i + 1, **st) for r in (turn[::-1] if i % 2 else turn)]
     if not order:
         stop("nothing to run")
-    serial = json.load(open(f"{AUTO}states/{state}.json"))["serial"]
-    plan = {"name": f"{state}_{time.strftime('%m%d_%H%M')}", "state": state, "configs": configs,
-            "runs": [dict(r, state=state, serial=serial) for r in order]}
+    plan = {"name": f"{states[0]['state'] if len(states) == 1 else 'BENCH'}_{time.strftime('%m%d_%H%M')}", "configs": configs, "runs": order}
     json.dump(plan, open(PLAN, "w"), indent=1)
-    print(f"{len(order)} runs, about {max(1, round(len(order) * RUN_SECONDS / 60))} minutes: {' '.join(r['label'] for r in order)}")
-    print("Now launch the game from EmulationStation and leave the gamepad alone.")
+    print(f"{len(order)} runs, about {max(1, round(len(order) * RUN_SECONDS / 60))} minutes: "
+          + ", ".join(f"{st['state']} ({' '.join(r['label'] for r in order if r['state'] == st['state'])})" for st in states))
+    print("Now launch any PS2 game from EmulationStation and leave the gamepad alone.")
     print("OK")
 
 
@@ -199,15 +242,16 @@ def one_run(plan, r, argv):
     on = set(r["options"])
     env = dict(os.environ, PS2AUTO="1", ARMSX2_BUILD=r["build"], ARMSX2_DIRECT=str(int("direct" in on)),
                ARMSX2_MAPCACHE=str(int("nocache" not in on)), V3DV_MAPCACHE_ANSWERS=str(int("noanswers" not in on)))
+    env["ARMSX2_MESA"] = r.get("mesa", "")
     if "zquant" in on:
         env["ARMSX2_PS2_Z_QUANTIZATION"] = "1"
     for f in (LOG, REPORT):
         if os.path.exists(f):
             os.remove(f)
     training = plan.get("train", False)
+    argv = argv[: argv.index("--") + 1] + [r["rom"]]
     if training:
         env["LLVM_PROFILE_FILE"] = PROFILES + "armsx2-%m.profraw"  # every run adds to the same file
-        argv = argv[: argv.index("--") + 1] + [r["rom"]]
         before = profile_time()
     extra = ["-unlimited"] if "unlimited" in on else []
     p = sp.Popen([D + "armsx2.sh", "-statefile", f"{AUTO}states/{r['state']}.p2s", *extra, *argv], env=env)
@@ -231,11 +275,13 @@ def one_run(plan, r, argv):
             problem = f"wrong build: {exe}"
         elif f"Serial: {r['serial']}" not in log:
             problem = f"the game is not {r['serial']}"
+        elif r.get("mesa") and f"Mesa {r['mesa']}" not in log:
+            problem = f"Mesa {r['mesa']} was not used"
         elif "Loading GS" not in log:
             problem = "the save state was not loaded"
         elif len(windows) < WINDOWS and not training:
             problem = "not enough measurements"
-        tag = f"{SHOTS}AUTO_{plan['name']}_{r['round']}{r['label']}"
+        tag = f"{SHOTS}AUTO_{plan['name']}_{r['state']}_{r['round']}{r['label']}"
         shell(f"DISPLAY=${{DISPLAY:-:0}} scrot -o '{tag}.png'")
         p.send_signal(signal.SIGTERM)
         try:
@@ -244,7 +290,7 @@ def one_run(plan, r, argv):
             p.kill()
             p.wait()
             problem = problem or "did not close"
-        if not problem and (p.returncode != 0 or ("nocache" not in on and not os.path.exists(REPORT))):
+        if not problem and (p.returncode != 0 or ("nocache" not in on and not r.get("mesa") and not os.path.exists(REPORT))):
             problem = f"closed, but not cleanly (code {p.returncode})"
         if training and not problem and profile_time() <= before:
             problem = "no profile was written"
@@ -262,9 +308,9 @@ def run(argv):
     def report(done):
         rows = [f"{plan['name']}: {done} of {len(plan['runs'])} runs", *("  " + c for c in plan["configs"])]
         if fps:
-            rows += [f"{'':8}{'fps':>7}{'spread':>8}  runs"]
+            rows += [f"{'':18}{'fps':>7}{'spread':>8}  runs"]
         for label, v in fps.items():
-            rows.append(f"{label:8}{statistics.mean(v):7.1f}{max(v) - min(v):8.1f}  {' '.join(f'{x:.1f}' for x in v)}")
+            rows.append(f"{label:18}{statistics.mean(v):7.1f}{max(v) - min(v):8.1f}  {' '.join(f'{x:.1f}' for x in v)}")
         open(out, "w").write("\n".join(rows + notes) + "\n")
 
     for i, r in enumerate(plan["runs"], 1):
@@ -275,9 +321,9 @@ def run(argv):
             return
         bad += bool(problem)
         problem = problem or ("recorded" if plan.get("train") else "")
-        line = f"{i:2} {r['round']}{r['label']}: "
+        line = f"{i:2} {r['state']} {r['round']}{r['label']}: "
         if len(windows) == WINDOWS:
-            fps.setdefault(r["label"], []).append(statistics.mean(w[0] for w in windows))
+            fps.setdefault(f"{r['state']} {r['label']}", []).append(statistics.mean(w[0] for w in windows))
             line += " ".join(f"{w[0]:.1f}" for w in windows) + f" fps, GS {windows[-1][2]:.0f}% GPU {windows[-1][4]:.0f}%"
         notes.append(f"{line} {shell('vcgencmd measure_temp')} {shell('vcgencmd get_throttled')} {problem}".rstrip())
         report(i)
