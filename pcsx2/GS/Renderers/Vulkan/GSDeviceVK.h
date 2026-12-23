@@ -1498,6 +1498,19 @@ private:
 	/// The area a pass opened over a draw takes: drawarea with a margin, inside the target.
 	static GSVector4i NarrowRenderArea(const GSVector4i& drawarea, const GSVector2i& size);
 	GSVector4i AlignRenderArea(VkRenderPass rp, const GSVector4i& area, const GSVector2i& size);
+
+	// Where the driver leaves alone the tiles that no scissor of a pass touches, the scissor follows the draws. The area
+	// only grows within a pass, in whole tiles, and no pass is ended for it.
+	bool m_scissor_to_draws = false;
+	GSVector4i m_pass_draw_area = GSVector4i::zero(); ///< the tiles drawn to since the open pass began
+	void GrowPassDrawArea(const GSVector4i& drawarea, const GSVector2i& size);
+	__fi GSVector4i PassScissor(const GSVector4i& scissor) const
+	{
+		if (!m_scissor_to_draws)
+			return scissor;
+		const GSVector4i narrowed = scissor.rintersect(m_pass_draw_area);
+		return narrowed.rempty() ? scissor : narrowed;
+	}
 	bool IsDevicePanVKBifrost() const;
 	/// Whether the device's name is name, alone or followed by a space.
 	bool IsDeviceNamed(const char* name) const;

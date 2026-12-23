@@ -1604,6 +1604,19 @@ GSVector4i GSDeviceVK::AlignRenderArea(VkRenderPass rp, const GSVector4i& area, 
 	return aligned.rintersect(GSVector4i::loadh(size));
 }
 
+void GSDeviceVK::GrowPassDrawArea(const GSVector4i& drawarea, const GSVector2i& size)
+{
+	const GSVector4i area = NarrowRenderArea(drawarea, size);
+	if (area.rempty())
+		m_pass_draw_area = GSVector4i::loadh(size);
+	else if (!m_pass_draw_area.rcontains(area) || m_pass_draw_area.rempty())
+	{
+		// Whole tiles, so that a run of draws in the same place keeps one scissor.
+		const GSVector4i tiles = AlignRenderArea(m_current_render_pass, area, size);
+		m_pass_draw_area = m_pass_draw_area.rempty() ? tiles : m_pass_draw_area.runion(tiles);
+	}
+}
+
 bool GSDeviceVK::IsDeviceNamed(const char* name) const
 {
 	// Mesa names a Mali "Mali-" and its short name, then a space and more: "Mali-G31" must not match the G310.
@@ -4784,6 +4797,10 @@ void GSDeviceVK::ResolveFeatureTable()
 	m_features.provoking_vertex_last = m_optional_extensions.vk_ext_provoking_vertex;
 	m_features.vs_expand = !GSConfig.DisableVertexShaderExpand;
 	m_narrow_render_area = IsDevicePanVKBifrost();
+	// V3DV loads and stores every tile of a pass, but our build of it skips the tiles outside the scissors used in the
+	// pass. V3DV_DRAW_TILES=0 turns both halves off.
+	const char* const draw_tiles = std::getenv("V3DV_DRAW_TILES");
+	m_scissor_to_draws = IsDeviceBroadcom() && !m_narrow_render_area && !(draw_tiles && draw_tiles[0] == '0');
 	m_features.sprite_edge_clamp = true;
 	m_features.sprite_ramp = true;
 	// The line rule's vertex program reads its quads from the vertex buffer as a storage buffer, as
@@ -9686,6 +9703,7 @@ void GSDeviceVK::BeginRenderPass(VkRenderPass rp, const GSVector4i& rect)
 	m_current_render_pass = rp;
 	m_loop_declared_in_pass = false;
 	m_current_render_pass_area = rect;
+	m_pass_draw_area = GSVector4i::zero();
 	CountRenderPassArea(rect);
 
 	const VkRenderPassBeginInfo begin_info = {VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, nullptr, m_current_render_pass,
@@ -9714,6 +9732,7 @@ void GSDeviceVK::BeginClearRenderPass(VkRenderPass rp, const GSVector4i& rect, c
 	m_current_render_pass = rp;
 	m_loop_declared_in_pass = false;
 	m_current_render_pass_area = rect;
+	m_pass_draw_area = GSVector4i::zero();
 	CountRenderPassArea(rect);
 
 	const VkRect2D area = {{rect.x, rect.y}, {static_cast<u32>(rect.width()), static_cast<u32>(rect.height())}};
@@ -11205,6 +11224,11 @@ void GSDeviceVK::DoRenderHW(GSHWDrawConfig& config)
 	// bound into a clip.
 	if (m_narrow_render_area)
 		SetScissor(to_draw_size(config.scissor).rintersect(m_current_render_pass_area));
+	else if (m_scissor_to_draws && !colclip_rt)
+	{
+		GrowPassDrawArea(to_draw_size(config.drawarea), draw_size);
+		SetScissor(PassScissor(to_draw_size(config.scissor)));
+	}
 
 	// The kept target copy follows the target into the pass this draw opened. Nothing wrote the
 	// target between the pass it was live in and this one: only this function ran, and its setup
@@ -11446,6 +11470,10 @@ bool GSDeviceVK::RowIsPlain(const GSHWDrawConfig& config, GSTextureVK*& draw_rt,
 	if (m_narrow_render_area &&
 		!m_current_render_pass_area.rcontains(NarrowRenderArea(config.drawarea, (draw_rt ? draw_rt : draw_ds)->GetSize())))
 		return refuse(9);
+	// Likewise for the scissor: the full path widens it.
+	if (m_scissor_to_draws &&
+		!m_pass_draw_area.rcontains(NarrowRenderArea(config.drawarea, (draw_rt ? draw_rt : draw_ds)->GetSize())))
+		return refuse(9);
 	// The open pass's feedback bits, kept on the draw where its road carries them (the draw reads nothing itself).
 	// Anything else would end the pass.
 	u32 loop = FeedbackLoopFlag_None;
@@ -11593,7 +11621,7 @@ void GSDeviceVK::DoDrawRow(GSHWDrawConfig& config, GSRowDeviceCache& cache)
 	else
 		PSSetShaderResource(TFX_TEXTURE_DEPTH, nullptr, false);
 	PSSetROVs(nullptr, nullptr, config.ps.HasColorOutput(), config.ps.HasDepthROVWrite());
-	OMSetRenderTargets(draw_rt, draw_ds, config.scissor, static_cast<FeedbackLoopFlag>(pipe.feedback_loop_flags), rtsize);
+	OMSetRenderTargets(draw_rt, draw_ds, PassScissor(config.scissor), static_cast<FeedbackLoopFlag>(pipe.feedback_loop_flags), rtsize);
 	pxAssert(InRenderPass());
 
 	UploadHWDrawVerticesAndIndices(config);
@@ -11858,7 +11886,7 @@ bool GSDeviceVK::WriteHeldClassic(GSHWDrawConfig& config, GSRowDeviceCache& cach
 	h->sampler = sampler ? sampler : m_point_sampler;
 	h->pal = static_cast<GSTextureVK*>(config.pal);
 	h->set1 = set1;
-	h->scissor = config.scissor;
+	h->scissor = PassScissor(config.scissor);
 	const GSVector2i size = draw_rt ? draw_rt->GetSize() : draw_ds->GetSize();
 	h->viewport = {0.0f, 0.0f, static_cast<float>(size.x), static_cast<float>(size.y), 0.0f, 1.0f};
 	h->blend_constant = config.blend.constant_enable;
