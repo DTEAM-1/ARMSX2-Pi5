@@ -9,6 +9,7 @@ on:
       - rpi5-mesa
     paths:
       - .github/workflows/rpi5-mesa.yml
+      - .github/mesa/**
   workflow_dispatch:
 
 permissions:
@@ -32,13 +33,17 @@ jobs:
             bison build-essential ca-certificates curl flex glslang-tools libdrm-dev libexpat1-dev libudev-dev \
             libx11-dev libx11-xcb-dev libxcb-dri3-dev libxcb-keysyms1-dev libxcb-present-dev libxcb-randr0-dev \
             libxcb-shm0-dev libxcb-sync-dev libxcb-xfixes0-dev libxcb1-dev libxrandr-dev libxshmfence-dev \
-            libzstd-dev meson ninja-build pkg-config python3-mako python3-packaging python3-yaml xz-utils zlib1g-dev
+            libzstd-dev meson ninja-build patch pkg-config python3-mako python3-packaging python3-yaml xz-utils zlib1g-dev
+
+      - uses: actions/checkout@v7
 
       - name: Download
         run: |
           curl -fsSL --retry 5 -o mesa.tar.xz "https://archive.mesa3d.org/mesa-$MESA_VERSION.tar.xz"
           echo "$MESA_SHA256  mesa.tar.xz" | sha256sum -c
           mkdir src && tar -xJf mesa.tar.xz -C src --strip-components=1
+          # A job renders only the tiles its draws touch; the scissors come from ARMSX2.
+          patch -p1 -d src < .github/mesa/v3dv-draw-tiles.patch
 
       - name: Build
         run: |
@@ -53,6 +58,7 @@ jobs:
         run: |
           LIB=$(find build -name libvulkan_broadcom.so)
           nm -D "$LIB" | grep -q vk_icdGetInstanceProcAddr
+          strings "$LIB" | grep -q V3DV_DRAW_TILES
           if ldd "$LIB" | grep "not found"; then exit 1; fi
           mkdir -p "mesa-$MESA_VERSION" && cp "$LIB" src/docs/license.rst "mesa-$MESA_VERSION/"
           strip --strip-debug "mesa-$MESA_VERSION/libvulkan_broadcom.so"
