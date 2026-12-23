@@ -29,4 +29,6 @@ jobs:
       artifactPrefixName: "armsx2-pi5"
       compiler: clang
       cmakeflags: ""
+      # Step 1 of 2: an instrumented, slower build that records a profile while playing.
+      pgoFlags: "-fprofile-generate"
       buildAppImage: true
