@@ -3,10 +3,13 @@
 """Unattended ARMSX2 runs on the Raspberry Pi 5, from save states.
 
   ps2auto.py install                  install the fork's AppImages found as .zip in tg_shots
-  ps2auto.py state NAME SERIAL        keep the save state of slot 1 under NAME
+  ps2auto.py state NAME               keep, under NAME, the save state of slot 1 of the last game played
+  ps2auto.py states                   list the states kept
   ps2auto.py bench NAME ROUNDS LABEL=BUILD[+OPTION...] ...
                                       prepare a comparison; it runs at the next launch of the game
-  ps2auto.py cancel                   forget the prepared comparison
+  ps2auto.py train BUILD NAME...      prepare the recording of a PGO profile: each state plays for
+                                      90 s with an instrumented build, at the next launch of any game
+  ps2auto.py cancel                   forget what is prepared
 
 Options: nocache (no V3DV buffer cache), noanswers (the cache only keeps the mappings), direct
 (submit from the calling thread), zquant (PS2 depth rounding, for builds that skip it), and
@@ -24,6 +27,8 @@ SHOTS = HOME + "tg_shots/"
 DATA = HOME + ".config/ARMSX2/"
 LOG = DATA + "logs/emulog.txt"
 PLAN = AUTO + "plan.json"
+PROFILES = AUTO + "profiles/"
+TRAIN_SECONDS = 90
 REPORT = "/dev/shm/v3dv_mapcache.txt"  # written when the emulator exits normally
 WINDOWS, SETTLE, PERIOD, LIMIT = 1, 8, 30, 120
 OPTIONS = {"nocache", "noanswers", "direct", "zquant", "unlimited"}
@@ -75,23 +80,61 @@ def install():
     print("OK")
 
 
-def keep_state(name, serial):
+def keep_state(name):
+    if running():
+        stop("close the game first")
     if not re.fullmatch(r"[\w-]+", name):
         stop("NAME takes letters, digits, - and _")
+    log = read_log()
+    serial = re.findall(r"Serial: (\S+)", log)
+    rom = re.findall(r"isoFile open ok: (.+)", log)
+    if not serial or not rom:
+        stop("the log of the last game was not found")
     folder = "sstates"
     try:
         m = re.search(r"^Savestates\s*=\s*(.+)$", open(DATA + "inis/PCSX2.ini").read(), re.M)
         folder = m[1].strip() if m else folder
     except OSError:
         pass
-    found = glob.glob(os.path.join(DATA, folder, f"{glob.escape(serial)} (*).01.p2s"))
+    found = glob.glob(os.path.join(DATA, folder, f"{glob.escape(serial[-1])} (*).01.p2s"))
     if not found:
-        stop(f"no save state in slot 1 for {serial}")
+        stop(f"no save state in slot 1 for {serial[-1]}: press Select + R1 in the game")
     src = max(found, key=os.path.getmtime)
     os.makedirs(AUTO + "states", exist_ok=True)
     shutil.copy2(src, f"{AUTO}states/{name}.p2s")
-    json.dump({"serial": serial}, open(f"{AUTO}states/{name}.json", "w"))
-    print(f"State {name}: {os.path.basename(src)}, saved {time.strftime('%d %b %H:%M', time.localtime(os.path.getmtime(src)))}")
+    json.dump({"serial": serial[-1], "rom": rom[-1].strip()}, open(f"{AUTO}states/{name}.json", "w"))
+    list_states()
+
+
+def list_states():
+    for p in sorted(glob.glob(AUTO + "states/*.p2s")):
+        info = json.load(open(p[:-4] + ".json"))
+        when = time.strftime("%d %b %H:%M", time.localtime(os.path.getmtime(p)))
+        print(f"{os.path.basename(p)[:-4]:14} saved {when}  {os.path.basename(info.get('rom', info['serial']))}")
+    print("OK")
+
+
+def train(build, *names):
+    if running():
+        stop("close the game first")
+    if build not in builds():
+        stop(f"build {build} is not installed ({', '.join(builds())})")
+    if b"__llvm_profile" not in open(f"{D}{build}/usr/bin/armsx2-qt", "rb").read():
+        stop(f"build {build} does not record profiles")
+    runs = []
+    for n in names:
+        if not os.path.isfile(f"{AUTO}states/{n}.p2s"):
+            stop(f"no state {n}")
+        info = json.load(open(f"{AUTO}states/{n}.json"))
+        if not os.path.isfile(info.get("rom", "")):
+            stop(f"state {n} does not know its game: play it, press Select + R1, and keep it again")
+        runs.append(dict(info, label=n, state=n, build=build, options=[], round=1))
+    shutil.rmtree(PROFILES, ignore_errors=True)
+    os.makedirs(PROFILES)
+    plan = {"name": f"TRAIN_{time.strftime('%m%d_%H%M')}", "train": True, "configs": [build], "runs": runs}
+    json.dump(plan, open(PLAN, "w"), indent=1)
+    print(f"{len(runs)} recordings, about {max(1, round(len(runs) * (TRAIN_SECONDS + 15) / 60))} minutes: {' '.join(names)}")
+    print("Now launch any PS2 game from EmulationStation and leave the gamepad alone. It will be slow.")
     print("OK")
 
 
@@ -119,7 +162,8 @@ def bench(state, rounds, *configs):
     if not order:
         stop("nothing to run")
     serial = json.load(open(f"{AUTO}states/{state}.json"))["serial"]
-    plan = {"name": f"{state}_{time.strftime('%m%d_%H%M')}", "state": state, "serial": serial, "configs": configs, "runs": order}
+    plan = {"name": f"{state}_{time.strftime('%m%d_%H%M')}", "state": state, "configs": configs,
+            "runs": [dict(r, state=state, serial=serial) for r in order]}
     json.dump(plan, open(PLAN, "w"), indent=1)
     print(f"{len(order)} runs, about {max(1, round(len(order) * RUN_SECONDS / 60))} minutes: {' '.join(r['label'] for r in order)}")
     print("Now launch the game from EmulationStation and leave the gamepad alone.")
@@ -146,6 +190,10 @@ def shell(cmd):
     return sp.run(cmd, shell=True, capture_output=True, text=True).stdout.strip()
 
 
+def profile_time():
+    return max((os.stat(p).st_mtime_ns for p in glob.glob(PROFILES + "*.profraw")), default=0)
+
+
 def one_run(plan, r, argv):
     """Returns (windows, problem). problem 'left' means the game was closed by hand."""
     on = set(r["options"])
@@ -156,11 +204,21 @@ def one_run(plan, r, argv):
     for f in (LOG, REPORT):
         if os.path.exists(f):
             os.remove(f)
+    training = plan.get("train", False)
+    if training:
+        env["LLVM_PROFILE_FILE"] = PROFILES + "armsx2-%m.profraw"  # every run adds to the same file
+        argv = argv[: argv.index("--") + 1] + [r["rom"]]
+        before = profile_time()
     extra = ["-unlimited"] if "unlimited" in on else []
-    p = sp.Popen([D + "armsx2.sh", "-statefile", f"{AUTO}states/{plan['state']}.p2s", *extra, *argv], env=env)
-    start, windows, problem = time.time(), [], ""
-    while p.poll() is None and time.time() - start < LIMIT:
+    p = sp.Popen([D + "armsx2.sh", "-statefile", f"{AUTO}states/{r['state']}.p2s", *extra, *argv], env=env)
+    start, windows, problem, loaded = time.time(), [], "", 0
+    while p.poll() is None and time.time() - start < LIMIT + 60 * training:
         time.sleep(1)
+        if training:
+            loaded = loaded or ("Loading GS" in read_log() and time.time())
+            if loaded and time.time() - loaded >= TRAIN_SECONDS:
+                break
+            continue
         windows = perf(read_log())
         if len(windows) == WINDOWS:
             break
@@ -171,21 +229,25 @@ def one_run(plan, r, argv):
         exe = os.readlink(f"/proc/{p.pid}/exe")
         if f"/{r['build']}/" not in exe:
             problem = f"wrong build: {exe}"
-        elif f"Serial: {plan['serial']}" not in log:
-            problem = f"the game is not {plan['serial']}"
-        elif len(windows) < WINDOWS:
-            problem = "the save state was not loaded" if "Loading GS" not in log else "not enough measurements"
+        elif f"Serial: {r['serial']}" not in log:
+            problem = f"the game is not {r['serial']}"
+        elif "Loading GS" not in log:
+            problem = "the save state was not loaded"
+        elif len(windows) < WINDOWS and not training:
+            problem = "not enough measurements"
         tag = f"{SHOTS}AUTO_{plan['name']}_{r['round']}{r['label']}"
         shell(f"DISPLAY=${{DISPLAY:-:0}} scrot -o '{tag}.png'")
         p.send_signal(signal.SIGTERM)
         try:
-            p.wait(40)
+            p.wait(40 + 60 * training)
         except sp.TimeoutExpired:
             p.kill()
             p.wait()
             problem = problem or "did not close"
         if not problem and (p.returncode != 0 or ("nocache" not in on and not os.path.exists(REPORT))):
             problem = f"closed, but not cleanly (code {p.returncode})"
+        if training and not problem and profile_time() <= before:
+            problem = "no profile was written"
         if os.path.exists(LOG):
             shutil.copy(LOG, tag + "_log.txt")
     return windows, problem
@@ -199,9 +261,10 @@ def run(argv):
 
     def report(done):
         rows = [f"{plan['name']}: {done} of {len(plan['runs'])} runs", *("  " + c for c in plan["configs"])]
-        rows += [f"{'':6}{'fps':>7}{'spread':>8}  runs"]
+        if fps:
+            rows += [f"{'':8}{'fps':>7}{'spread':>8}  runs"]
         for label, v in fps.items():
-            rows.append(f"{label:6}{statistics.mean(v):7.1f}{max(v) - min(v):8.1f}  {' '.join(f'{x:.1f}' for x in v)}")
+            rows.append(f"{label:8}{statistics.mean(v):7.1f}{max(v) - min(v):8.1f}  {' '.join(f'{x:.1f}' for x in v)}")
         open(out, "w").write("\n".join(rows + notes) + "\n")
 
     for i, r in enumerate(plan["runs"], 1):
@@ -211,17 +274,22 @@ def run(argv):
             report(i - 1)
             return
         bad += bool(problem)
+        problem = problem or ("recorded" if plan.get("train") else "")
         line = f"{i:2} {r['round']}{r['label']}: "
         if len(windows) == WINDOWS:
             fps.setdefault(r["label"], []).append(statistics.mean(w[0] for w in windows))
             line += " ".join(f"{w[0]:.1f}" for w in windows) + f" fps, GS {windows[-1][2]:.0f}% GPU {windows[-1][4]:.0f}%"
         notes.append(f"{line} {shell('vcgencmd measure_temp')} {shell('vcgencmd get_throttled')} {problem}".rstrip())
         report(i)
-        if "the game is not" in problem or "was not loaded" in problem or "wrong build" in problem:
+        if not plan.get("train") and "the game is not" in problem or "was not loaded" in problem or "wrong build" in problem:
             notes.append("STOP: see the last line")
             report(i)
             return
         time.sleep(2)
+    if plan.get("train") and not bad:
+        pack = f"{SHOTS}{plan['name']}.profraw.xz"
+        shell(f"cat {PROFILES}*.profraw | nice xz -T2 -6 > {pack}")
+        notes.append(f"Profile: {pack}, {os.path.getsize(pack) / 1e6:.1f} MB")
     notes.append(f"{bad} run(s) with a problem" if bad else "OK")
     report(len(plan["runs"]))
 
@@ -230,8 +298,12 @@ def main():
     cmd, *args = sys.argv[1:] or ["help"]
     if cmd == "install" and not args:
         install()
-    elif cmd == "state" and len(args) == 2:
+    elif cmd == "state" and len(args) == 1:
         keep_state(*args)
+    elif cmd == "states" and not args:
+        list_states()
+    elif cmd == "train" and len(args) >= 2:
+        train(*args)
     elif cmd == "bench" and len(args) >= 3 and args[1].isdigit():
         bench(*args)
     elif cmd == "cancel" and not args:
