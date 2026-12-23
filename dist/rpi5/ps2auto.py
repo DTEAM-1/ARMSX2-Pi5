@@ -4,12 +4,16 @@
 
   ps2auto.py install                  install the fork's AppImages found as .zip in tg_shots
   ps2auto.py state NAME SERIAL        keep the save state of slot 1 under NAME
-  ps2auto.py bench NAME ROUNDS L=BUILD[+direct][+answers] ...
+  ps2auto.py bench NAME ROUNDS LABEL=BUILD[+OPTION...] ...
                                       prepare a comparison; it runs at the next launch of the game
   ps2auto.py cancel                   forget the prepared comparison
 
-Each run starts the game from the save state, measures three periods of 30 s that begin at least
-8 s after the load, then closes it with SIGTERM. The order of the builds changes every round, so
+Options: nocache (no V3DV buffer cache), noanswers (the cache only keeps the mappings), direct
+(submit from the calling thread), zquant (PS2 depth rounding, for builds that skip it), and
+unlimited (no frame limiter, for games that reach full speed).
+
+Each run starts the game from the save state, measures one period of 30 s that begins at least
+8 s after the load, then closes it with SIGTERM: a little over a minute. The order of the builds changes every round, so
 a chip that warms up does not favour the first one. Leaving the game by hand stops the session."""
 import glob, json, os, re, shutil, signal, statistics, subprocess as sp, sys, time, zipfile
 
@@ -21,7 +25,9 @@ DATA = HOME + ".config/ARMSX2/"
 LOG = DATA + "logs/emulog.txt"
 PLAN = AUTO + "plan.json"
 REPORT = "/dev/shm/v3dv_mapcache.txt"  # written when the emulator exits normally
-WINDOWS, SETTLE, PERIOD, LIMIT = 3, 8, 30, 210
+WINDOWS, SETTLE, PERIOD, LIMIT = 1, 8, 30, 120
+OPTIONS = {"nocache", "noanswers", "direct", "zquant", "unlimited"}
+RUN_SECONDS = 68
 
 
 def stop(msg):
@@ -102,10 +108,10 @@ def bench(state, rounds, *configs):
             stop(f"bad or repeated label in {c}")
         if build not in builds():
             stop(f"build {build} is not installed ({', '.join(builds())})")
-        if set(flags) - {"direct", "answers"}:
-            stop(f"unknown flag in {c}")
+        if set(flags) - OPTIONS:
+            stop(f"unknown option in {c}")
         labels.append(label)
-        runs.append({"label": label, "build": build, "direct": "direct" in flags, "answers": "answers" in flags})
+        runs.append({"label": label, "build": build, "options": flags})
     order = []
     for i in range(int(rounds)):
         turn = runs[i % len(runs):] + runs[:i % len(runs)]
@@ -115,7 +121,7 @@ def bench(state, rounds, *configs):
     serial = json.load(open(f"{AUTO}states/{state}.json"))["serial"]
     plan = {"name": f"{state}_{time.strftime('%m%d_%H%M')}", "state": state, "serial": serial, "configs": configs, "runs": order}
     json.dump(plan, open(PLAN, "w"), indent=1)
-    print(f"{len(order)} runs, about {round(len(order) * 2.4)} minutes: {' '.join(r['label'] for r in order)}")
+    print(f"{len(order)} runs, about {max(1, round(len(order) * RUN_SECONDS / 60))} minutes: {' '.join(r['label'] for r in order)}")
     print("Now launch the game from EmulationStation and leave the gamepad alone.")
     print("OK")
 
@@ -142,12 +148,16 @@ def shell(cmd):
 
 def one_run(plan, r, argv):
     """Returns (windows, problem). problem 'left' means the game was closed by hand."""
-    env = dict(os.environ, PS2AUTO="1", ARMSX2_BUILD=r["build"], ARMSX2_DIRECT=str(int(r["direct"])),
-               V3DV_MAPCACHE_ANSWERS=str(int(r["answers"])))
+    on = set(r["options"])
+    env = dict(os.environ, PS2AUTO="1", ARMSX2_BUILD=r["build"], ARMSX2_DIRECT=str(int("direct" in on)),
+               ARMSX2_MAPCACHE=str(int("nocache" not in on)), V3DV_MAPCACHE_ANSWERS=str(int("noanswers" not in on)))
+    if "zquant" in on:
+        env["ARMSX2_PS2_Z_QUANTIZATION"] = "1"
     for f in (LOG, REPORT):
         if os.path.exists(f):
             os.remove(f)
-    p = sp.Popen([D + "armsx2.sh", "-statefile", f"{AUTO}states/{plan['state']}.p2s", *argv], env=env)
+    extra = ["-unlimited"] if "unlimited" in on else []
+    p = sp.Popen([D + "armsx2.sh", "-statefile", f"{AUTO}states/{plan['state']}.p2s", *extra, *argv], env=env)
     start, windows, problem = time.time(), [], ""
     while p.poll() is None and time.time() - start < LIMIT:
         time.sleep(1)
@@ -174,7 +184,7 @@ def one_run(plan, r, argv):
             p.kill()
             p.wait()
             problem = problem or "did not close"
-        if not problem and (p.returncode != 0 or not os.path.exists(REPORT)):
+        if not problem and (p.returncode != 0 or ("nocache" not in on and not os.path.exists(REPORT))):
             problem = f"closed, but not cleanly (code {p.returncode})"
         if os.path.exists(LOG):
             shutil.copy(LOG, tag + "_log.txt")
@@ -204,14 +214,14 @@ def run(argv):
         line = f"{i:2} {r['round']}{r['label']}: "
         if len(windows) == WINDOWS:
             fps.setdefault(r["label"], []).append(statistics.mean(w[0] for w in windows))
-            line += " ".join(f"{w[0]:.1f}" for w in windows) + f" fps, GS {windows[1][2]:.0f}% GPU {windows[1][4]:.0f}%"
+            line += " ".join(f"{w[0]:.1f}" for w in windows) + f" fps, GS {windows[-1][2]:.0f}% GPU {windows[-1][4]:.0f}%"
         notes.append(f"{line} {shell('vcgencmd measure_temp')} {shell('vcgencmd get_throttled')} {problem}".rstrip())
         report(i)
         if "the game is not" in problem or "was not loaded" in problem or "wrong build" in problem:
             notes.append("STOP: see the last line")
             report(i)
             return
-        time.sleep(5)
+        time.sleep(2)
     notes.append(f"{bad} run(s) with a problem" if bad else "OK")
     report(len(plan["runs"]))
 

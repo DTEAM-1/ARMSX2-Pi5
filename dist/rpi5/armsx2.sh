@@ -3,7 +3,7 @@
 #   version_active   folder of the build to run (squashfs-root is the official one)
 #   submit_direct    if present, Mesa submits to the GPU from the calling thread
 #   mapcache_off     if present, the V3DV buffer cache is not loaded
-# ARMSX2_BUILD and ARMSX2_DIRECT (0 or 1) override the first two for one run.
+# ARMSX2_BUILD, ARMSX2_DIRECT and ARMSX2_MAPCACHE (0 or 1) override them for one run.
 D=/opt/retropie/emulators/armsx2
 
 # An unattended session is waiting (ps2auto.py bench): it starts this launcher again for each run.
@@ -24,6 +24,7 @@ V=${ARMSX2_BUILD:-$(cat $D/version_active 2>/dev/null)}
 
 # SDL3 ignores a gamepad whose name contains " Keyboard": nom_teensy.so renames it.
 LD_PRELOAD=$D/nom_teensy.so
-[ -f $D/mapcache_off ] || LD_PRELOAD=$D/v3dv_mapcache.so:$LD_PRELOAD
+[ -f $D/mapcache_off ] && : "${ARMSX2_MAPCACHE:=0}"
+[ "$ARMSX2_MAPCACHE" = 0 ] || LD_PRELOAD=$D/v3dv_mapcache.so:$LD_PRELOAD
 export LD_PRELOAD
 exec "$D/$V/usr/bin/armsx2-qt" "$@"
