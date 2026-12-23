@@ -11,6 +11,9 @@
                                       prepare a comparison; it runs at the next launch of the game
   ps2auto.py train BUILD NAME...      prepare the recording of a PGO profile: each state plays for
                                       90 s with an instrumented build, at the next launch of any game
+  ps2auto.py look NAME BUILD[+OPTION...]
+                                      prepare one run that follows the frame time of a scene, tries a few
+                                      settings while it plays, then lists every draw of its last frame
   ps2auto.py cancel                   forget what is prepared
 
 Options: nocache (no V3DV buffer cache), noanswers (the cache only keeps the mappings), direct
@@ -21,7 +24,7 @@ frame limiter, for games that reach full speed).
 Each run starts the game from the save state, measures one period of 30 s that begins at least
 8 s after the load, then closes it with SIGTERM: a little over a minute. The order of the builds
 changes every round, so a chip that warms up does not favour the first one. Leaving the game by hand stops the session."""
-import glob, json, os, re, shutil, signal, statistics, subprocess as sp, sys, time, zipfile
+import csv, glob, json, os, re, shutil, signal, socket, statistics, struct, subprocess as sp, sys, time, zipfile
 
 D = "/opt/retropie/emulators/armsx2/"
 HOME = os.path.expanduser("~") + "/"
@@ -37,6 +40,10 @@ REPORT = "/dev/shm/v3dv_mapcache.txt"  # written when the emulator exits normall
 WINDOWS, SETTLE, PERIOD, LIMIT = 1, 8, 30, 120
 OPTIONS = {"nocache", "noanswers", "direct", "zquant", "mesa", "unlimited"}
 RUN_SECONDS = 68
+INI = DATA + "inis/PCSX2.ini"
+LOOK_SECONDS, TRY_SECONDS = 55, 6
+TRIES = [("as set", None), ("merge passes", ("CoalesceRenderPasses", "true")), ("as set", None),
+         ("merge passes", ("CoalesceRenderPasses", "true")), ("least blending", ("accurate_blending_unit", "0"))]
 
 
 def stop(msg):
@@ -213,6 +220,14 @@ def train(build, *names):
     print("OK")
 
 
+def look(name, spec):
+    bench(name, 1, "LOOK=" + spec)
+    plan = json.load(open(PLAN))
+    plan.update(name=f"LOOK_{name}_{time.strftime('%m%d_%H%M')}", look=True)
+    json.dump(plan, open(PLAN, "w"), indent=1)
+    print("This one takes about 2 minutes.")
+
+
 def bench(names, rounds, *configs):
     if running():
         stop("close the game first")
@@ -281,6 +296,109 @@ def profile_time():
     return max((os.stat(p).st_mtime_ns for p in glob.glob(PROFILES + "*.profraw")), default=0)
 
 
+class Pine:
+    """The emulator's control socket; tools/gsctl.py in the sources documents it."""
+
+    def __init__(self):
+        self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.s.settimeout(15)
+        self.s.connect(os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "pcsx2.sock"))
+
+    def read(self, n):
+        b = b""
+        while len(b) < n:
+            part = self.s.recv(n - len(b))
+            if not part:
+                raise OSError("the control socket was closed")
+            b += part
+        return b
+
+    def ask(self, op, *texts, number=None):
+        body = bytes([op]) + (b"" if number is None else struct.pack("<I", number))
+        for t in texts:
+            body += struct.pack("<I", len(t.encode())) + t.encode()
+        self.s.sendall(struct.pack("<I", len(body) + 4) + body)
+        reply = self.read(struct.unpack("<I", self.read(4))[0] - 4)
+        if reply[0] != 0:
+            raise OSError(f"the emulator refused command {op:#x}")
+        return json.loads(reply[5:].rstrip(b"\0"))
+
+    def stats(self):
+        return self.ask(0x10)
+
+    def gs(self, key, value=None):
+        return self.ask(0x15, "EmuCore/GS", key)["effective"] if value is None else self.ask(0x12, "EmuCore/GS", key, value)
+
+
+def follow(pine, seconds, skip=0.0):
+    """The mean of the statistics over some seconds."""
+    time.sleep(skip)
+    end, got = time.time() + seconds, []
+    while time.time() < end:
+        got.append(pine.stats())
+        time.sleep(0.5)
+    keys = ("fps", "gpu_ms_avg", "gs_thread_ms", "prims", "draws", "draw_calls", "render_passes", "barriers", "texture_copies")
+    return {k: statistics.mean(g[k] for g in got) for k in keys}
+
+
+def line_of(label, m):
+    return (f"{label:16}{m['fps']:6.1f}{m['gpu_ms_avg']:8.1f}{m['gs_thread_ms']:7.1f}{m['prims']:8.0f}{m['draws']:7.0f}"
+            f"{m['draw_calls']:7.0f}{m['render_passes']:8.0f}{m['barriers']:6.0f}{m['texture_copies']:8.0f}")
+
+
+def inspect(plan, tag):
+    """Follows the scene, tries settings in it, and keeps the draws of its last whole frame."""
+    pine = Pine()
+    rows = [f"{'':16}{'fps':>6}{'GPU ms':>8}{'GS ms':>7}{'prims':>8}{'draws':>7}{'calls':>7}{'passes':>8}{'bar':>6}{'copies':>8}"]
+    for t in range(0, LOOK_SECONDS, 5):
+        rows.append(line_of(f"{t:3} s", follow(pine, 5)))
+    for label, change in TRIES:
+        if change:
+            before = pine.gs(change[0])
+            pine.gs(*change)
+        rows.append(line_of(label, follow(pine, TRY_SECONDS - 2, 2)))
+        if change:
+            pine.gs(change[0], before)
+    table = DATA + "logs/gs_drawlog.csv"
+    if os.path.exists(table):
+        os.remove(table)
+    pine.gs("DumpDrawLog", "true")
+    time.sleep(1.5)
+    pine.gs("DumpDrawLog", "false")
+    for _ in range(20):
+        time.sleep(0.5)
+        if os.path.exists(table) and time.time() - os.path.getmtime(table) > 1:
+            break
+    draws = list(csv.reader(open(table)))
+    frames = sorted({int(d[0]) for d in draws[1:]})[1:-1][-2:]
+    with open(tag + "_draws.txt", "w") as f:
+        csv.writer(f, lineterminator="\n").writerows([draws[0]] + [d for d in draws[1:] if int(d[0]) in frames])
+    rows.append(f"Draws kept: {sum(int(d[0]) in frames for d in draws[1:])} of frames {frames}")
+    dump = pine.ask(0x14, tag, number=2)["path"]
+    for _ in range(60):
+        if dump and os.path.exists(dump):
+            rows.append(f"Dump: {dump}, {os.path.getsize(dump) / 1e6:.1f} MB")
+            break
+        time.sleep(0.5)
+    else:
+        rows.append("No dump was written")
+    return rows
+
+
+def allow_control():
+    """Opens the control socket for this run; returns the settings file as it was."""
+    if os.path.exists(INI + ".ps2auto"):  # an earlier session was cut short
+        shutil.copy2(INI + ".ps2auto", INI)
+    text = open(INI).read()
+    lines = [x for x in text.split("\n") if not re.match(r"EnablePINE\s*=", x)]
+    if "[EmuCore]" not in lines:
+        lines.append("[EmuCore]")
+    lines.insert(lines.index("[EmuCore]") + 1, "EnablePINE = true")
+    shutil.copy2(INI, INI + ".ps2auto")
+    open(INI, "w").write("\n".join(lines))
+    return text
+
+
 def one_run(plan, r, argv):
     """Returns (windows, problem). problem 'left' means the game was closed by hand."""
     on = set(r["options"])
@@ -298,10 +416,21 @@ def one_run(plan, r, argv):
         env["LLVM_PROFILE_FILE"] = PROFILES + "armsx2-%m.profraw"  # every run adds to the same file
         before = profile_time()
     extra = ["-unlimited"] if "unlimited" in on else []
+    settings, rows = allow_control() if plan.get("look") else None, []
+    tag = f"{SHOTS}AUTO_{plan['name']}_{r['state']}_{r['round']}{r['label']}"
     p = sp.Popen([D + "armsx2.sh", "-statefile", f"{AUTO}states/{r['state']}.p2s", *extra, *argv], env=env)
     start, windows, problem, loaded = time.time(), [], "", 0
     while p.poll() is None and time.time() - start < LIMIT + 60 * training:
         time.sleep(1)
+        if plan.get("look"):
+            if "Loading GS" in read_log():
+                time.sleep(2)
+                try:
+                    rows = inspect(plan, tag)
+                except (OSError, ValueError, KeyError, IndexError) as e:
+                    problem = f"looking failed: {type(e).__name__} {e}"
+                break
+            continue
         if training:
             loaded = loaded or ("Loading GS" in read_log() and time.time())
             if loaded and time.time() - loaded >= TRAIN_SECONDS:
@@ -312,7 +441,7 @@ def one_run(plan, r, argv):
             break
     log = read_log()
     if p.poll() is not None:
-        problem = "left" if p.returncode == 0 else f"the emulator stopped by itself (code {p.returncode})"
+        problem = "left" if p.returncode == 0 and not problem else problem or f"the emulator stopped by itself (code {p.returncode})"
     else:
         exe = os.readlink(f"/proc/{p.pid}/exe")
         if f"/{r['build']}/" not in exe:
@@ -323,9 +452,8 @@ def one_run(plan, r, argv):
             problem = f"Mesa {r['mesa']} was not used"
         elif "Loading GS" not in log:
             problem = "the save state was not loaded"
-        elif len(windows) < WINDOWS and not training:
+        elif len(windows) < WINDOWS and not training and not plan.get("look"):
             problem = "not enough measurements"
-        tag = f"{SHOTS}AUTO_{plan['name']}_{r['state']}_{r['round']}{r['label']}"
         shell(f"DISPLAY=${{DISPLAY:-:0}} scrot -o '{tag}.png'")
         p.send_signal(signal.SIGTERM)
         try:
@@ -340,7 +468,10 @@ def one_run(plan, r, argv):
             problem = "no profile was written"
         if os.path.exists(LOG):
             shutil.copy(LOG, tag + "_log.txt")
-    return windows, problem
+    if settings is not None:
+        open(INI, "w").write(settings)
+        os.remove(INI + ".ps2auto")
+    return windows, problem, rows
 
 
 def run(argv):
@@ -358,7 +489,8 @@ def run(argv):
         open(out, "w").write("\n".join(rows + notes) + "\n")
 
     for i, r in enumerate(plan["runs"], 1):
-        windows, problem = one_run(plan, r, argv)
+        windows, problem, rows = one_run(plan, r, argv)
+        notes += rows
         if problem == "left":
             notes.append("STOP: the game was closed by hand")
             report(i - 1)
@@ -398,6 +530,8 @@ def main():
         train(*args)
     elif cmd == "bench" and len(args) >= 3 and args[1].isdigit():
         bench(*args)
+    elif cmd == "look" and len(args) == 2:
+        look(*args)
     elif cmd == "cancel" and not args:
         if os.path.exists(PLAN):
             os.remove(PLAN)
