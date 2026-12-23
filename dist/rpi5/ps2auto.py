@@ -18,9 +18,10 @@
   ps2auto.py cancel                   forget what is prepared
 
 Options: nocache (no V3DV buffer cache), noanswers (the cache only keeps the mappings), direct
-(submit from the calling thread), zquant (PS2 depth rounding, for builds that skip it), mesa (our
-newest Mesa driver instead of the system's; it does without the buffer cache), fulltiles (render
-every tile of a pass, as before our change to the driver), merge (group render passes per target,
+(submit from the calling thread), zquant (PS2 depth rounding, for builds that skip it), twosource
+(two-source blending, for builds that avoid it), mesa (our newest Mesa driver instead of the
+system's; it does without the buffer cache), fulltiles (render every tile of a pass, as before our
+change to the driver), merge (group render passes per target,
 ARMSX2's CoalesceRenderPasses), and unlimited (no frame limiter, for
 games that reach full speed).
 
@@ -41,7 +42,7 @@ PROFILES = AUTO + "profiles/"
 TRAIN_SECONDS = 90
 REPORT = "/dev/shm/v3dv_mapcache.txt"  # written when the emulator exits normally
 WINDOWS, SETTLE, PERIOD, LIMIT = 1, 8, 30, 120
-OPTIONS = {"nocache", "noanswers", "direct", "zquant", "mesa", "fulltiles", "merge", "unlimited"}
+OPTIONS = {"nocache", "noanswers", "direct", "zquant", "twosource", "mesa", "fulltiles", "merge", "unlimited"}
 RUN_SECONDS = 68
 INI = DATA + "inis/PCSX2.ini"
 LOOK_SECONDS, TRY_SECONDS = 55, 6
@@ -423,6 +424,8 @@ def one_run(plan, r, argv):
     env["ARMSX2_MESA"] = r.get("mesa", "")
     if "zquant" in on:
         env["ARMSX2_PS2_Z_QUANTIZATION"] = "1"
+    if "twosource" in on:
+        env["ARMSX2_DUAL_SOURCE_BLEND"] = "1"
     if "fulltiles" in on:
         env["V3DV_DRAW_TILES"] = "0"
     for f in (LOG, REPORT):
