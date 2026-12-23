@@ -2159,7 +2159,17 @@ set_source_files_properties(PrecompiledHeader.cpp PROPERTIES HEADER_FILE_ONLY TR
 # that does not ask for them. It is an attribute on each function, so it holds
 # in the LTO link, where -fno-slp-vectorize is forgotten.
 if(NOT MSVC)
-	set_source_files_properties(VUops.cpp FPU.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-mno-implicit-float")
+	set(FLOAT_MODEL_OPTIONS "-ffp-contract=off;-mno-implicit-float")
+	# PGO stays out of them for the same reason: the counters of an instrumented build, and what a
+	# profile makes the compiler inline or vectorise, reach registers the recompilers do not save.
+	if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+		set(NO_PROFILE_OPTIONS "-fno-profile-generate" "-fno-profile-use")
+		list(APPEND FLOAT_MODEL_OPTIONS ${NO_PROFILE_OPTIONS})
+		# The divide they call, and cop2MulShortTailBand.
+		set_source_files_properties(arm64/FPU-divunit-arm64.cpp arm64/iCOP2-arm64.cpp
+			PROPERTIES COMPILE_OPTIONS "${NO_PROFILE_OPTIONS}")
+	endif()
+	set_source_files_properties(VUops.cpp FPU.cpp PROPERTIES COMPILE_OPTIONS "${FLOAT_MODEL_OPTIONS}")
 endif()
 
 # The RAISR upscaler's scalar and NEON paths must round identically, so the only fused
