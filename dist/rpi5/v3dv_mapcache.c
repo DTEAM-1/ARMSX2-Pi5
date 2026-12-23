@@ -7,6 +7,7 @@
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
@@ -15,7 +16,7 @@
    time one is reused. Keep the mapping until the buffer is really closed.
    v2: the offset of a buffer never changes (V3D_MMAP_BO), and a buffer seen idle
    stays idle until something is submitted to the GPU (V3D_WAIT_BO). Both are
-   answered here, without entering the kernel. */
+   answered here, without entering the kernel; V3DV_MAPCACHE_ANSWERS=0 turns that off. */
 #define N 16384
 struct mapping { uint64_t off; void *a; size_t len; uint32_t h; int fd; int state; }; /* 0 empty, 1 in use, 2 kept, 3 buffer already closed */
 static struct mapping T[N];
@@ -28,6 +29,8 @@ static unsigned long n_new, n_reused, n_closed, n_offsets_saved, n_waits_saved;
 static uint64_t OFF[65536]; static int OFD[65536];     /* by handle: offset, fd+1 (0 = unknown) */
 static unsigned gen = 1;                               /* bumped before and after each submit, and on each close */
 static __thread uint32_t idle_h; static __thread int idle_fd = -1; static __thread unsigned idle_gen; /* last buffer seen idle */
+static int answers = 1;
+__attribute__((constructor)) static void setup(void) { const char *e = getenv("V3DV_MAPCACHE_ANSWERS"); answers = !e || *e != '0'; }
 static unsigned hx(uint64_t v) { v >>= 12; return (unsigned)((v * 0x9E3779B97F4A7C15ull) >> 48); }
 static void unlink_slot(uint32_t *head, uint32_t *next, int i) {
     for (uint32_t *p = head; *p; p = &next[*p - 1]) if (*p == (uint32_t)i + 1) { *p = next[i]; return; }
@@ -45,14 +48,14 @@ int ioctl(int fd, unsigned long req, ...)
     unsigned nr = _IOC_TYPE(req) == 'd' ? _IOC_NR(req) : 0;
     if (nr == 0x43 && _IOC_SIZE(req) == 16) {                     /* V3D_MMAP_BO */
         uint32_t h = *(uint32_t *)arg;
-        if (h < 65536 && __atomic_load_n(&OFD[h], __ATOMIC_ACQUIRE) == fd + 1) {
+        if (answers && h < 65536 && __atomic_load_n(&OFD[h], __ATOMIC_ACQUIRE) == fd + 1) {
             last_h = h; last_off = ((uint64_t *)arg)[1] = OFF[h]; last_fd = fd;
             __atomic_fetch_add(&n_offsets_saved, 1, __ATOMIC_RELAXED); return 0;
         }
     }
     if (nr == 0x41 && _IOC_SIZE(req) == 16) {                     /* V3D_WAIT_BO */
         uint32_t h = *(uint32_t *)arg; unsigned g = __atomic_load_n(&gen, __ATOMIC_SEQ_CST);
-        if (idle_h == h && idle_fd == fd && idle_gen == g) { __atomic_fetch_add(&n_waits_saved, 1, __ATOMIC_RELAXED); return 0; }
+        if (answers && idle_h == h && idle_fd == fd && idle_gen == g) { __atomic_fetch_add(&n_waits_saved, 1, __ATOMIC_RELAXED); return 0; }
         int r = real(fd, req, arg);
         if (r == 0) { idle_h = h; idle_fd = fd; idle_gen = g; }
         return r;
