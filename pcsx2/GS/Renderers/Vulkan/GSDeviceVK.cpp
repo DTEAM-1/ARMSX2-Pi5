@@ -11082,6 +11082,16 @@ void GSDeviceVK::DoRenderHW(GSHWDrawConfig& config)
 				draw_rt->GetWidth(), draw_rt->GetHeight());
 	}
 
+	// A pass opened by a draw that does not read its target ends at the first one that does. In the tile buffer the
+	// declaration costs nothing, so a target that has been read is declared from the start of its next passes.
+	if (IsDeviceBroadcom() && m_features.framebuffer_fetch && draw_rt && !colclip_rt)
+	{
+		if (config.road.rt_loop)
+			draw_rt->SetReadInPass();
+		else if (draw_rt->IsReadInPass() && config.road.carry_rt && !(InRenderPass() && m_current_render_target == draw_rt))
+			pipe.feedback_loop_flags |= FeedbackLoopFlag_ReadAndWriteRT;
+	}
+
 	if (pipe.IsRTFeedbackLoop() && draw_rt)
 	{
 		pxAssertMsg(m_features.texture_barrier || m_features.destination_alpha_loop, "Texture barriers enabled");

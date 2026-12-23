@@ -97,6 +97,10 @@ public:
 	bool MakeUncompressed();
 	__fi bool IsUncompressed() const { return m_uncompressed; }
 
+	/// Whether a draw has read this target in the pass that writes it.
+	__fi bool IsReadInPass() const { return m_read_in_pass; }
+	__fi void SetReadInPass() { m_read_in_pass = true; }
+
 	/// Swaps images with another depth texture that differs only in a stencil aspect; the format and
 	/// usage go with the image (stencil_on_request).
 	bool SwapStencilImage(GSTextureVK* other);
@@ -132,6 +136,7 @@ private:
 	// Contains the fence counter when the texture was last used.
 	// When this matches the current fence counter, the texture was used this command buffer.
 	u64 m_use_fence_counter = 0;
+	bool m_read_in_pass = false;
 
 	int m_map_level = std::numeric_limits<int>::max();
 	GSVector4i m_map_area = GSVector4i::zero();
