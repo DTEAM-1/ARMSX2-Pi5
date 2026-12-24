@@ -28,7 +28,7 @@ function depends_armsx2() {
         return 1
     fi
     # (one line: the release workflow installs the same list on a bare system to check that it is enough)
-    local depends=(xorg matchbox-window-manager xz-utils python3 libasound2-dev libegl1 libgl1 libopengl0 libvulkan1 libfontconfig1 libfreetype6 libharfbuzz0b libxcb-cursor0 libxkbcommon-x11-0)
+    local depends=(xorg matchbox-window-manager xz-utils python3 libasound2-dev libegl1 libgl1 libopengl0 libvulkan1 libfontconfig1 libfreetype6 libharfbuzz0b libxcb-cursor0 libxcb-keysyms1 libxkbcommon-x11-0 libcom-err2 libgpg-error0)
     getDepends "${depends[@]}"
 }
 

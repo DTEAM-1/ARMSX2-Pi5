@@ -224,7 +224,7 @@ jobs:
         run: |
           sha256sum -c armsx2-rpi5.tar.xz.sha256
           tar -C /opt -xJf armsx2-rpi5.tar.xz && cd /opt/armsx2 && cat VERSION
-          missing=$(find . \( -name '*.so*' -o -name armsx2-qt \) -type f -exec sh -c 'ldd "$1" 2>&1 | grep -E "not found" | sed "s|^|$1: |"' _ {} \; | grep -v wayland)
+          missing=$(find . \( -name '*.so*' -o -name armsx2-qt \) -type f -exec sh -c 'ldd "$1" 2>&1 | grep -E "not found" | sed "s|^|$1: |"' _ {} \; | grep -v wayland || true)
           if [ -n "$missing" ]; then echo "$missing"; exit 1; fi
           # The driver must load through the Vulkan loader; there is no V3D here, so it lists no GPU.
           VK_DRIVER_FILES=$PWD/mesa/icd.json VK_LOADER_DEBUG=error,warn,driver vulkaninfo --summary 2>&1 | tee vk.txt | tail -20 || true
