@@ -1,0 +1,47 @@
+name: Check only
+on:
+  push:
+    branches: [rpi5-check-tmp]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  # The packages the module asks for must be enough on both systems, starting from nothing.
+  check:
+    name: Loads on ${{ matrix.os }}
+    runs-on: ubuntu-24.04-arm
+    container: debian:${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [bookworm, trixie]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: armsx2-rpi5
+          run-id: 51635551138
+          github-token: ${{ github.token }}
+      - name: Install the module's packages
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends xz-utils xvfb xauth vulkan-tools $(sed -n 's/^ *local depends=(\(.*\))$/\1/p' dist/rpi5/retropie/armsx2.sh)
+      - name: Check
+        run: |
+          sha256sum -c armsx2-rpi5.tar.xz.sha256
+          tar -C /opt -xJf armsx2-rpi5.tar.xz && cd /opt/armsx2 && cat VERSION
+          missing=$(find . \( -name '*.so*' -o -name armsx2-qt \) -type f -exec sh -c 'ldd "$1" 2>&1 | grep -E "not found" | sed "s|^|$1: |"' _ {} \; | grep -v wayland)
+          if [ -n "$missing" ]; then echo "$missing"; exit 1; fi
+          # The driver must load through the Vulkan loader; there is no V3D here, so it lists no GPU.
+          VK_DRIVER_FILES=$PWD/mesa/icd.json VK_LOADER_DEBUG=error,warn,driver vulkaninfo --summary 2>&1 | tee vk.txt | tail -20 || true
+          if grep -iE "cannot open|undefined symbol|failed to load" vk.txt; then exit 1; fi
+          # The window opens and the emulator runs until it is stopped.
+          export HOME=/tmp/home XDG_RUNTIME_DIR=/tmp/run; mkdir -p $HOME $XDG_RUNTIME_DIR; chmod 700 $XDG_RUNTIME_DIR
+          code=0; timeout 20 xvfb-run -a ./armsx2.sh -version || code=$?
+          echo "-version: $code"
+          code=0; timeout 25 xvfb-run -a ./armsx2.sh > run.txt 2>&1 || code=$?
+          tail -20 run.txt; echo "window: $code (124 = still running when stopped)"; [ $code = 124 ]
+
