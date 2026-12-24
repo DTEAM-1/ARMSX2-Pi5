@@ -23,8 +23,8 @@ on:
       cmakeflags:
         required: true
         type: string
-      pgoFlags:
-        description: Clang profile flags, for the compiler and the linker (-fprofile-generate or -fprofile-use=FILE).
+      pgoProfile:
+        description: Clang profile to optimise with, a path in the repository, or "record" for a build that writes one.
         required: false
         type: string
         default: ""
@@ -161,9 +161,9 @@ jobs:
       - name: Generate CMake
         env:
           ADDITIONAL_CMAKE_ARGS: ${{ inputs.cmakeflags }}
-          CFLAGS: ${{ inputs.pgoFlags }}
-          CXXFLAGS: ${{ inputs.pgoFlags }}
-          LDFLAGS: ${{ inputs.pgoFlags }}
+          CFLAGS: ${{ inputs.pgoProfile == 'record' && '-fprofile-generate' || inputs.pgoProfile != '' && format('-fprofile-use={0}/{1}', github.workspace, inputs.pgoProfile) || '' }}
+          CXXFLAGS: ${{ inputs.pgoProfile == 'record' && '-fprofile-generate' || inputs.pgoProfile != '' && format('-fprofile-use={0}/{1}', github.workspace, inputs.pgoProfile) || '' }}
+          LDFLAGS: ${{ inputs.pgoProfile == 'record' && '-fprofile-generate' || inputs.pgoProfile != '' && format('-fprofile-use={0}/{1}', github.workspace, inputs.pgoProfile) || '' }}
         run: |
           cmake -B build -G Ninja \
             -DCMAKE_BUILD_TYPE="${{ inputs.cmakeBuildType }}" \
