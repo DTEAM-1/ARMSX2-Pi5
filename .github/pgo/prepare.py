@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Turn a profile recorded on the Pi into rpi5.profdata:  prepare.py TRAIN.profraw rpi5.profdata
+"""Turn a profile recorded on the Pi into rpi5.profdata:  prepare.py TRAIN.profraw... rpi5.profdata
 
 The recorder adds every run to one file. Two things in it need care; the counters are left alone.
 - Each run loads the program at another address, and the file keeps the function addresses of the
@@ -88,9 +88,12 @@ def clean(src, dst):
 
 
 if __name__ == "__main__":
-    raw, final = sys.argv[1:]
+    *raws, final = sys.argv[1:]
     with tempfile.TemporaryDirectory() as t:
-        rebase(raw, t + "/moved.profraw")
-        subprocess.run([LLVM, "merge", "-text", "-o", t + "/moved.txt", t + "/moved.profraw"], check=True)
-        clean(t + "/moved.txt", t + "/clean.txt")
-        subprocess.run([LLVM, "merge", "-o", final, t + "/clean.txt"], check=True)
+        parts = []
+        for n, raw in enumerate(raws):
+            rebase(raw, t + "/moved.profraw")
+            subprocess.run([LLVM, "merge", "-text", "-o", t + "/moved.txt", t + "/moved.profraw"], check=True)
+            clean(t + "/moved.txt", f"{t}/clean{n}.txt")
+            parts.append(f"{t}/clean{n}.txt")
+        subprocess.run([LLVM, "merge", "-o", final, *parts], check=True)
