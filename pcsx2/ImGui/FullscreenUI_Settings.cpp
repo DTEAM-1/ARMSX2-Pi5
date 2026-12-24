@@ -5847,6 +5847,9 @@ void FullscreenUI::DrawAdvancedSettingsPage()
 		bsi, FSUI_ICONSTR(ICON_FA_SCROLL, "File Logging"), FSUI_CSTR("Writes log messages to emulog.txt."), "Logging", "EnableFileLogging", true);
 	DrawToggleSetting(bsi, FSUI_ICONSTR(ICON_FA_SCROLL, "Verbose Logging"), FSUI_CSTR("Writes dev log messages to log sinks."), "Logging", "EnableVerbose",
 		false, !IsDevBuild);
+	DrawToggleSetting(bsi, FSUI_ICONSTR(ICON_FA_SCROLL, "Minimal File Log"),
+		FSUI_CSTR("Only writes warnings and errors to emulog.txt."), "Logging", "EnableMinimal", false,
+		GetEffectiveBoolSetting(bsi, "Logging", "EnableFileLogging", true));
 
 	if (show_advanced_settings)
 	{
