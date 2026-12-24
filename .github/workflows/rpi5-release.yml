@@ -1,0 +1,257 @@
+# What the RetroPie module installs: one archive for Raspberry Pi OS Bookworm and Trixie, with ARMSX2,
+# Mesa's Vulkan driver and the launcher. Both are built on Bookworm, the older of the two: a program
+# built on a newer system asks for a newer glibc than Bookworm has.
+#
+# A tag such as 3.0.5-rpi5.1 also makes a draft release with the archive. Publishing it is done by hand.
+name: Raspberry Pi 5 release
+
+on:
+  pull_request:
+    branches:
+      - rpi5
+    paths:
+      - .github/workflows/rpi5-release.yml
+      - .github/mesa/**
+      - dist/rpi5/**
+  push:
+    tags:
+      - '*-rpi5.*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rpi5-release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  MESA_VERSION: 26.3.3
+  MESA_SHA256: 36d5dd6f96244ceb3ab27e93cd20da63c8c57800151d032955d4d7adc81df025
+
+jobs:
+  armsx2:
+    name: ARMSX2 arm64 (Debian Bookworm)
+    runs-on: ubuntu-24.04-arm
+    container: debian:bookworm
+    timeout-minutes: 180
+    env:
+      # No FUSE in a container.
+      APPIMAGE_EXTRACT_AND_RUN: 1
+      DEBIAN_FRONTEND: noninteractive
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install packages
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl gnupg
+          curl -fsSL --retry 5 https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/trusted.gpg.d/apt.llvm.org.asc
+          echo 'deb http://apt.llvm.org/bookworm/ llvm-toolchain-bookworm-17 main' > /etc/apt/sources.list.d/llvm.list
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            aria2 build-essential ccache clang-17 libclang-rt-17-dev cmake desktop-file-utils extra-cmake-modules file git libasound2-dev libaio-dev \
+            libcurl4-openssl-dev libdbus-1-dev libdecor-0-dev libegl-dev libevdev-dev libfontconfig-dev libfreetype-dev libgl-dev libgtk-3-dev libgudev-1.0-dev \
+            libharfbuzz-dev libinput-dev libopengl-dev libopus-dev libpcap-dev libpipewire-0.3-dev libpulse-dev libssl-dev libudev-dev libva-dev \
+            libwayland-dev libx11-dev libx11-xcb-dev libx264-dev libxcb1-dev libxcb-composite0-dev libxcb-cursor-dev libxcb-damage0-dev libxcb-glx0-dev libxcb-icccm4-dev \
+            libxcb-image0-dev libxcb-keysyms1-dev libxcb-present-dev libxcb-randr0-dev libxcb-render0-dev libxcb-render-util0-dev libxcb-shape0-dev \
+            libxcb-shm0-dev libxcb-sync-dev libxcb-util-dev libxcb-xfixes0-dev libxcb-xinput-dev libxcb-xkb-dev libxext-dev libxkbcommon-dev libxkbcommon-x11-dev libxrandr-dev \
+            lld-17 llvm-17 nasm ninja-build patch patchelf perl pkg-config python3 wget xz-utils zlib1g-dev
+
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Cache dependencies
+        id: deps
+        uses: actions/cache@v6
+        with:
+          path: rpi5-deps
+          key: bookworm arm64 deps ${{ hashFiles('.github/workflows/scripts/linux/build-dependencies-qt.sh', '.github/workflows/scripts/common/*.patch') }}
+
+      - name: Build dependencies
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: .github/workflows/scripts/linux/build-dependencies-qt.sh "$PWD/rpi5-deps"
+
+      - name: Compiler cache
+        uses: actions/cache@v6
+        with:
+          path: .ccache
+          key: bookworm arm64 ccache ${{ github.run_id }}
+          restore-keys: bookworm arm64 ccache
+
+      - name: Download patches
+        run: aria2c -d bin/resources https://github.com/isztldav/pcsx2_patches/releases/latest/download/patches.zip
+
+      # The same compiler, options and profile as the Raspberry Pi 5 workflow, whose build was measured.
+      - name: Build ARMSX2
+        run: |
+          export CCACHE_DIR=$PWD/.ccache CCACHE_BASEDIR=$PWD CCACHE_MAXSIZE=200M
+          export CFLAGS="-fprofile-use=$PWD/.github/pgo/rpi5.profdata"
+          export CXXFLAGS=$CFLAGS LDFLAGS=$CFLAGS
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON \
+            -DCMAKE_PREFIX_PATH="$PWD/rpi5-deps" -DCMAKE_C_COMPILER=clang-17 -DCMAKE_CXX_COMPILER=clang++-17 \
+            -DCMAKE_EXE_LINKER_FLAGS_INIT=-fuse-ld=lld -DCMAKE_MODULE_LINKER_FLAGS_INIT=-fuse-ld=lld \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DENABLE_SETCAP=OFF -DDISABLE_ADVANCE_SIMD=TRUE -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
+          ninja -C build
+          ccache -s
+
+      - name: Run tests
+        run: ninja -C build unittests
+
+      - name: Collect the libraries
+        run: .github/workflows/scripts/linux/appimage-qt.sh "$PWD" "$PWD/build" "$PWD/rpi5-deps" armsx2
+
+      - name: Pack
+        run: |
+          mkdir -p out/armsx2
+          cp -a ARMSX2.AppDir/usr out/armsx2/
+          strip --strip-debug out/armsx2/usr/bin/armsx2-qt
+          gcc -O2 -shared -fPIC -o out/armsx2/pad_name.so dist/rpi5/pad_name.c -ldl
+          install -m 755 dist/rpi5/armsx2.sh out/armsx2/
+          cp COPYING.GPLv3 out/armsx2/
+          tar -C out -cJf armsx2.tar.xz armsx2
+          ls -l armsx2.tar.xz
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: part-armsx2
+          path: armsx2.tar.xz
+          if-no-files-found: error
+
+  mesa:
+    name: V3DV arm64 (Debian Bookworm)
+    runs-on: ubuntu-24.04-arm
+    container: debian:bookworm
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install packages
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            binutils bison build-essential ca-certificates curl flex glslang-tools libdrm-dev libexpat1-dev libudev-dev \
+            libx11-dev libx11-xcb-dev libxcb-dri3-dev libxcb-keysyms1-dev libxcb-present-dev libxcb-randr0-dev \
+            libxcb-shm0-dev libxcb-sync-dev libxcb-xfixes0-dev libxcb1-dev libxrandr-dev libxshmfence-dev \
+            libzstd-dev ninja-build patch pkg-config python3-mako python3-packaging python3-pip python3-yaml xz-utils zlib1g-dev
+          # Mesa wants a newer Meson than Bookworm's.
+          pip install --break-system-packages 'meson==1.9.1'
+
+      - uses: actions/checkout@v7
+
+      - name: Build
+        run: |
+          curl -fsSL --retry 5 -o mesa.tar.xz "https://archive.mesa3d.org/mesa-$MESA_VERSION.tar.xz"
+          echo "$MESA_SHA256  mesa.tar.xz" | sha256sum -c
+          mkdir src && tar -xJf mesa.tar.xz -C src --strip-components=1
+          patch -p1 -d src < .github/mesa/v3dv-draw-tiles.patch
+          meson setup build src --buildtype=release -Db_ndebug=true \
+            -Dc_args=-mcpu=cortex-a76 -Dcpp_args=-mcpu=cortex-a76 \
+            -Dvulkan-drivers=broadcom -Dgallium-drivers= -Dplatforms=x11 -Dvideo-codecs= \
+            -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dglx=disabled -Degl=disabled -Dgbm=disabled \
+            -Dllvm=disabled -Dbuild-tests=false
+          ninja -C build
+
+      - name: Pack
+        run: |
+          LIB=$(find build -name libvulkan_broadcom.so)
+          nm -D "$LIB" | grep vk_icdGetInstanceProcAddr
+          mkdir -p out/armsx2/mesa
+          cp "$LIB" src/docs/license.rst out/armsx2/mesa/
+          strip --strip-debug out/armsx2/mesa/libvulkan_broadcom.so
+          # A path relative to the file: the archive can be unpacked anywhere.
+          echo '{"file_format_version": "1.0.0", "ICD": {"library_path": "./libvulkan_broadcom.so", "api_version": "1.3.0"}}' > out/armsx2/mesa/icd.json
+          tar -C out -cJf mesa.tar.xz armsx2
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: part-mesa
+          path: mesa.tar.xz
+          if-no-files-found: error
+
+  archive:
+    name: Archive
+    needs: [armsx2, mesa]
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: part-*
+          merge-multiple: true
+      - name: Put together
+        run: |
+          mkdir out && tar -C out -xJf armsx2.tar.xz && tar -C out -xJf mesa.tar.xz
+          echo "${{ github.ref_type == 'tag' && github.ref_name || github.event.pull_request.head.sha }}, Mesa $MESA_VERSION" > out/armsx2/VERSION
+          tar -C out --owner=0 --group=0 -cJf armsx2-rpi5.tar.xz armsx2
+          sha256sum armsx2-rpi5.tar.xz > armsx2-rpi5.tar.xz.sha256
+          ls -l armsx2-rpi5*; du -sh out/armsx2
+      - uses: actions/upload-artifact@v7
+        with:
+          name: armsx2-rpi5
+          path: armsx2-rpi5.tar.xz*
+          if-no-files-found: error
+
+  # The packages the module asks for must be enough on both systems, starting from nothing.
+  check:
+    name: Loads on ${{ matrix.os }}
+    needs: archive
+    runs-on: ubuntu-24.04-arm
+    container: debian:${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [bookworm, trixie]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: armsx2-rpi5
+      - name: Install the module's packages
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends xz-utils xvfb xauth vulkan-tools $(sed -n 's/^ *local depends=(\(.*\))$/\1/p' dist/rpi5/retropie/armsx2.sh)
+      - name: Check
+        run: |
+          sha256sum -c armsx2-rpi5.tar.xz.sha256
+          tar -C /opt -xJf armsx2-rpi5.tar.xz && cd /opt/armsx2 && cat VERSION
+          missing=$(find . \( -name '*.so*' -o -name armsx2-qt \) -type f -exec sh -c 'ldd "$1" 2>&1 | grep -E "not found" | sed "s|^|$1: |"' _ {} \; | grep -v wayland)
+          if [ -n "$missing" ]; then echo "$missing"; exit 1; fi
+          # The driver must load through the Vulkan loader; there is no V3D here, so it lists no GPU.
+          VK_DRIVER_FILES=$PWD/mesa/icd.json VK_LOADER_DEBUG=error,warn,driver vulkaninfo --summary 2>&1 | tee vk.txt | tail -20 || true
+          if grep -iE "cannot open|undefined symbol|failed to load" vk.txt; then exit 1; fi
+          # The window opens and the emulator runs until it is stopped.
+          export HOME=/tmp/home XDG_RUNTIME_DIR=/tmp/run; mkdir -p $HOME $XDG_RUNTIME_DIR; chmod 700 $XDG_RUNTIME_DIR
+          code=0; timeout 20 xvfb-run -a ./armsx2.sh -version || code=$?
+          echo "-version: $code"
+          code=0; timeout 25 xvfb-run -a ./armsx2.sh > run.txt 2>&1 || code=$?
+          tail -20 run.txt; echo "window: $code (124 = still running when stopped)"; [ $code = 124 ]
+
+  release:
+    name: Draft release
+    if: github.ref_type == 'tag'
+    needs: check
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: armsx2-rpi5
+      - name: Make the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          gh release create "$VERSION" armsx2-rpi5.tar.xz armsx2-rpi5.tar.xz.sha256 --draft --verify-tag \
+            --title "ARMSX2 for the Raspberry Pi 5, $VERSION" --notes-file dist/rpi5/retropie/RELEASE.md

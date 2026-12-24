@@ -994,11 +994,21 @@ void VMManager::UpdateLoggingSettings(SettingsInterface& si)
 	// Sync the trace settings with the config.
 	EmuConfig.Trace.SyncToConfig();
 	// Set the output level if file logging or trace logs have changed.
-	if (file_logging_enabled != Log::IsFileOutputEnabled() || (EmuConfig.Trace.Enabled && Log::GetMaxLevel() < LOGLEVEL_TRACE))
+	// EnableMinimal keeps the file to warnings and errors. It does not touch the console or the log
+	// window, and a file named on the command line is written in full.
+	static LOGLEVEL s_file_level = LOGLEVEL_NONE;
+	const bool minimal = !s_log_force_file_log && si.GetBoolValue("Logging", "EnableMinimal", false);
+	const LOGLEVEL file_level = !file_logging_enabled      ? LOGLEVEL_NONE :
+								EmuConfig.Trace.Enabled ? LOGLEVEL_TRACE :
+								minimal                 ? LOGLEVEL_WARNING :
+														  level;
+	if (file_logging_enabled != Log::IsFileOutputEnabled() || (!s_log_force_file_log && file_level != s_file_level) ||
+		(EmuConfig.Trace.Enabled && Log::GetMaxLevel() < LOGLEVEL_TRACE))
 	{
 		std::string path = Path::Combine(EmuFolders::Logs, "emulog.txt");
-		Log::SetFileOutputLevel(file_logging_enabled ? EmuConfig.Trace.Enabled ? LOGLEVEL_TRACE : level : LOGLEVEL_NONE, std::move(path));
+		Log::SetFileOutputLevel(file_level, std::move(path));
 	}
+	s_file_level = file_level;
 }
 
 void VMManager::SetDefaultLoggingSettings(SettingsInterface& si)
@@ -1008,6 +1018,7 @@ void VMManager::SetDefaultLoggingSettings(SettingsInterface& si)
 	si.SetBoolValue("Logging", "EnableTimestamps", true);
 	si.SetBoolValue("Logging", "EnableEESIOInput", false);
 	si.SetBoolValue("Logging", "EnableVerbose", false);
+	si.SetBoolValue("Logging", "EnableMinimal", false);
 	si.SetBoolValue("Logging", "EnableEEConsole", false);
 	si.SetBoolValue("Logging", "EnableIOPConsole", false);
 	si.SetBoolValue("Logging", "EnableInputRecordingLogs", true);
