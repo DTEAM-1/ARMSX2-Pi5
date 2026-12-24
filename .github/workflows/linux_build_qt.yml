@@ -23,6 +23,11 @@ on:
       cmakeflags:
         required: true
         type: string
+      pgoProfile:
+        description: Clang profile to optimise with, a path in the repository, or "record" for a build that writes one.
+        required: false
+        type: string
+        default: ""
       buildAppImage:
         required: false
         type: boolean
@@ -119,7 +124,7 @@ jobs:
           sudo tools/retry.sh apt-add-repository -n 'deb http://apt.llvm.org/noble/ llvm-toolchain-noble-17 main'
           sudo tools/retry.sh apt-get -o Acquire::ForceIPv4=true update
           sudo tools/retry.sh apt-get -y install \
-            build-essential ccache clang-17 cmake curl extra-cmake-modules git libasound2-dev libaio-dev \
+            build-essential ccache clang-17 libclang-rt-17-dev cmake curl extra-cmake-modules git libasound2-dev libaio-dev \
             libcurl4-openssl-dev libdbus-1-dev libdecor-0-dev libegl-dev libevdev-dev libfontconfig-dev libfreetype-dev libfuse2 libgtk-3-dev libgudev-1.0-dev \
             libharfbuzz-dev libinput-dev libopengl-dev libopus-dev libpcap-dev libpipewire-0.3-dev libpulse-dev libssl-dev libudev-dev libva-dev \
             libwayland-dev libx11-dev libx11-xcb-dev libx264-dev libxcb1-dev libxcb-composite0-dev libxcb-cursor-dev libxcb-damage0-dev libxcb-glx0-dev libxcb-icccm4-dev \
@@ -156,6 +161,9 @@ jobs:
       - name: Generate CMake
         env:
           ADDITIONAL_CMAKE_ARGS: ${{ inputs.cmakeflags }}
+          CFLAGS: ${{ inputs.pgoProfile == 'record' && '-fprofile-generate' || inputs.pgoProfile != '' && format('-fprofile-use={0}/{1}', github.workspace, inputs.pgoProfile) || '' }}
+          CXXFLAGS: ${{ inputs.pgoProfile == 'record' && '-fprofile-generate' || inputs.pgoProfile != '' && format('-fprofile-use={0}/{1}', github.workspace, inputs.pgoProfile) || '' }}
+          LDFLAGS: ${{ inputs.pgoProfile == 'record' && '-fprofile-generate' || inputs.pgoProfile != '' && format('-fprofile-use={0}/{1}', github.workspace, inputs.pgoProfile) || '' }}
         run: |
           cmake -B build -G Ninja \
             -DCMAKE_BUILD_TYPE="${{ inputs.cmakeBuildType }}" \

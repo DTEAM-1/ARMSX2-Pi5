@@ -29,4 +29,6 @@ jobs:
       artifactPrefixName: "armsx2-pi5"
       compiler: clang
       cmakeflags: ""
+      # Recorded on a Pi 5 in seven games; .github/pgo/README.md says how. "record" builds the recorder.
+      pgoProfile: .github/pgo/rpi5.profdata
       buildAppImage: true
